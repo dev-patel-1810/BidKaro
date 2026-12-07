@@ -50,15 +50,35 @@ class Settings(BaseSettings):
     # it sets FEATURES_DISCOVERY=false so the frontend hides its affordances.
     features_discovery: bool = True
 
-    ai_provider: str = "groq"
+    # The internal recall-review surface. Off by default and removable: the
+    # final product ships without it, and every review route returns 404 while
+    # this is false. It exists to audit false negatives and false positives
+    # during development, never as a customer feature.
+    features_review: bool = False
+
+    # Human relevance feedback (saved / not relevant / review decisions) is
+    # used as a small weight, never a ban. The master switch stops both
+    # collecting and using it. A decision stops counting once it has not been
+    # re-affirmed for the rolling window; re-affirming resets the clock. The
+    # window is configurable because it is a product policy, not a scoring
+    # constant.
+    feedback_enabled: bool = True
+    feedback_expiry_days: int = Field(default=182, ge=1)
+
+    ai_provider: str = "auto"
     groq_api_key: str = ""
     groq_model: str = "openai/gpt-oss-120b"
     groq_base_url: str = "https://api.groq.com/openai/v1"
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.6-flash"
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
     ai_request_timeout_seconds: int = 60
-    ai_max_output_tokens: int = 2000
+    ai_max_output_tokens: int = 4000
+    # In `auto` mode a prompt larger than this goes to Gemini first (larger
+    # context window), a smaller one goes to Groq first (faster, cheaper). The
+    # other provider is the fallback on any failure, so one provider's 429 or
+    # 503 does not stall a batch.
+    ai_large_context_chars: int = 24000
 
     pdf_max_pages: int = 200
     ocr_enabled: bool = True
@@ -77,6 +97,53 @@ class Settings(BaseSettings):
     # asked in batches of ids so a bad answer can only affect the ids it named.
     similarity_batch_size: int = Field(default=8, ge=1, le=25)
     similarity_max_tenders: int = Field(default=40, ge=1, le=200)
+
+    # The automatic AI review drain. It is a durable background job, not a
+    # browser timer: one global limiter, one batch at a time, with a floor
+    # between calls so a free provider tier is not hammered. The interval is a
+    # floor, not a promise: a provider's Retry-After or a failure backs off
+    # further. ``idle_seconds`` is how long the scheduler waits after a fully
+    # drained queue before looking again; a new tender or profile edit is
+    # picked up on that check. ``max_batches`` of 0 means "drain the queue in
+    # this job"; a positive value bounds one invocation and the next job
+    # continues from what is still stale.
+    similarity_drain_enabled: bool = True
+    similarity_drain_interval_seconds: int = Field(default=30, ge=0)
+    similarity_drain_idle_seconds: int = Field(default=120, ge=0)
+    similarity_drain_backoff_seconds: int = Field(default=60, ge=0)
+    similarity_drain_scan_limit: int = Field(default=1000, ge=1)
+    similarity_drain_max_batches: int = Field(default=0, ge=0)
+
+    # The AI budget is a fairness and cost ceiling, not a ranking knob. It is
+    # counted in provider calls because a call is the unit the provider meters,
+    # and it is per company because a busy company must not starve the others.
+    # The provider quota is per API key, though, so the global guard is also
+    # enforced and the effective allowance is the smaller of the two. Both
+    # windows reset at the top of the hour and at local midnight; nothing rolls
+    # over, because unused calls are protection that was not needed, not money
+    # to spend later.
+    similarity_budget_enabled: bool = True
+    similarity_budget_hourly_calls: int = Field(default=30, ge=1)
+    similarity_budget_daily_calls: int = Field(default=50, ge=1)
+    similarity_budget_global_hourly_calls: int = Field(default=40, ge=1)
+    similarity_budget_global_daily_calls: int = Field(default=45, ge=1)
+    similarity_budget_timezone: str = "Asia/Kolkata"
+    # Call events only matter for the two windows the budget reads. The rest is
+    # pruned in small batches so the table stays bounded without a cleanup job.
+    similarity_budget_retention_days: int = Field(default=7, ge=1)
+    # A provider's Retry-After is honoured, but never for longer than this: a
+    # background pass resumes on its own rather than sleeping out an afternoon.
+    similarity_drain_max_backoff_seconds: int = Field(default=900, ge=0)
+
+    # The learned note is rewritten in batches, at local midnight, instead of on
+    # every feedback click: one decision rarely changes the lesson, and a note
+    # written per click would re-open the whole judged queue for no new signal.
+    # The company's own "regenerate" action stays available and immediate.
+    digest_batch_threshold: int = Field(default=25, ge=1)
+    digest_schedule_timezone: str = "Asia/Kolkata"
+    # Companies are spread across this many minutes after midnight so every
+    # digest in the corpus does not start on the same second.
+    digest_schedule_stagger_minutes: int = Field(default=60, ge=0)
     # How many requirements one experience comparison may carry. The model is
     # asked once per run, id in and id out; a skipped id stays "unknown".
     requirement_match_max_requirements: int = Field(default=40, ge=1, le=200)

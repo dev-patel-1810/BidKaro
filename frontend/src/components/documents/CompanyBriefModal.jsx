@@ -112,17 +112,154 @@ function CertificationList({ certifications }) {
   );
 }
 
+function LearnedNote({ data, onGenerate, generating, loading }) {
+  const { t } = useTranslation();
+  const digest = data?.digest || null;
+  const decisions = data?.decisions || [];
+  const pending = data?.pending || { new: 0, expired: 0 };
+  const paragraphs = (digest?.text || "").split(/\n{2,}/).filter(Boolean);
+
+  if (loading && !data) {
+    return (
+      <div className="flex items-center gap-2 py-6 text-sm muted">
+        <Spinner />
+        {t("documents.digest.loading")}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {digest ? (
+            <Badge tone="teal">
+              {t("documents.digest.version", { version: digest.version })}
+            </Badge>
+          ) : (
+            <Badge tone="amber">{t("documents.digest.title")}</Badge>
+          )}
+          {digest?.generated_at ? (
+            <span className="text-[11px] muted">
+              {t("documents.digest.generatedAt", {
+                date: formatDate(digest.generated_at, currentLocale()),
+              })}
+            </span>
+          ) : null}
+        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={onGenerate}
+          loading={generating}
+          disabled={!data?.feedback_enabled}
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+          {digest
+            ? t("documents.digest.regenerate")
+            : t("documents.digest.generate")}
+        </Button>
+      </div>
+
+      <p className="text-[11px] leading-5 muted">{t("documents.digest.subtitle")}</p>
+
+      {data && !data.feedback_enabled ? (
+        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-100">
+          {t("documents.digest.disabled")}
+        </p>
+      ) : null}
+
+      {!digest ? (
+        <p className="rounded-lg border border-navy-100 px-3 py-3 text-sm muted dark:border-navy-800">
+          {decisions.length
+            ? t("documents.digest.empty")
+            : t("documents.digest.noDecisions")}
+        </p>
+      ) : (
+        <div className="space-y-2 rounded-xl border border-navy-100 bg-navy-50/40 p-3 dark:border-navy-800 dark:bg-navy-950/30">
+          {paragraphs.map((paragraph, index) => (
+            <p
+              key={index}
+              className="text-xs leading-6 text-navy-800 dark:text-navy-100"
+            >
+              {paragraph}
+            </p>
+          ))}
+        </div>
+      )}
+
+      <div className="flex flex-wrap gap-2 text-[11px]">
+        {pending.new ? (
+          <span className="rounded-full bg-amber-100 px-2 py-0.5 font-medium text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+            {t("documents.digest.pendingNew", { count: pending.new })}
+          </span>
+        ) : null}
+        {pending.expired ? (
+          <span className="rounded-full bg-navy-100 px-2 py-0.5 font-medium text-navy-700 dark:bg-navy-800 dark:text-navy-200">
+            {t("documents.digest.pendingExpired", { count: pending.expired })}
+          </span>
+        ) : null}
+      </div>
+
+      <div>
+        <p className="mb-2 text-sm font-semibold text-navy-900 dark:text-white">
+          {t("documents.digest.decisions")}
+        </p>
+        {!decisions.length ? (
+          <p className="text-xs muted">{t("documents.digest.emptyDecisions")}</p>
+        ) : (
+          <ul className="space-y-2">
+            {decisions.map((item) => (
+              <li
+                key={`${item.tender_id}-${item.verdict}`}
+                className="rounded-lg border border-navy-100 p-2.5 dark:border-navy-800"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="min-w-0 flex-1 text-xs font-semibold text-navy-900 dark:text-white">
+                    {item.title}
+                  </p>
+                  <Badge tone={item.verdict === "relevant" ? "green" : "navy"}>
+                    {item.verdict === "relevant"
+                      ? t("documents.digest.kept")
+                      : t("documents.digest.setAside")}
+                  </Badge>
+                </div>
+                <p className="mt-0.5 text-[11px] muted">
+                  {t("documents.digest.phrase", { phrase: item.phrase })}
+                  {item.decided_at
+                    ? ` · ${t("documents.digest.decided", {
+                        date: formatDate(item.decided_at, currentLocale()),
+                      })}`
+                    : ""}
+                </p>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <p className="text-[11px] leading-5 muted">
+        {t("documents.digest.expiry", { days: data?.expiry_days ?? 0 })}
+      </p>
+      <p className="text-[11px] leading-5 muted">{t("documents.digest.note")}</p>
+    </div>
+  );
+}
+
 export function CompanyBriefModal({ open, onClose, onChanged }) {
   const { t } = useTranslation();
   const toast = useToast();
   const [entry, setEntry] = useState(null);
   const [draft, setDraft] = useState(null);
   const [versions, setVersions] = useState([]);
+  const [digest, setDigest] = useState(null);
+  const [digestLoading, setDigestLoading] = useState(false);
   const [tab, setTab] = useState("edit");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [generatingNote, setGeneratingNote] = useState(false);
   const [activatingId, setActivatingId] = useState(null);
 
   const loadVersions = useCallback(async () => {
@@ -131,6 +268,18 @@ export function CompanyBriefModal({ open, onClose, onChanged }) {
       setVersions(data.items || []);
     } catch {
       setVersions([]);
+    }
+  }, []);
+
+  const loadDigest = useCallback(async () => {
+    setDigestLoading(true);
+    try {
+      const data = await api.get("/company/digest");
+      setDigest(data);
+    } catch {
+      setDigest(null);
+    } finally {
+      setDigestLoading(false);
     }
   }, []);
 
@@ -161,7 +310,8 @@ export function CompanyBriefModal({ open, onClose, onChanged }) {
     if (!open) return;
     setTab("edit");
     load();
-  }, [open, load]);
+    loadDigest();
+  }, [open, load, loadDigest]);
 
   const payload = briefPayload(entry);
   const counts = briefCounts(payload);
@@ -202,6 +352,39 @@ export function CompanyBriefModal({ open, onClose, onChanged }) {
       );
     } finally {
       setGenerating(false);
+    }
+  };
+
+  const generateNote = async () => {
+    setGeneratingNote(true);
+    try {
+      const data = await api.post("/company/digest/generate", {});
+      setDigest(data);
+      const reopened = Number(data?.reopened || 0);
+      if (reopened) {
+        // A new note re-opens the answers written under the old one. Kick the
+        // bounded re-check; it is best-effort, because the note is already
+        // saved and the comparison will re-judge on its next pass anyway.
+        api.post("/discovery/similarity", {}).catch(() => {});
+      }
+      const message = reopened
+        ? `${t("documents.digest.generated")} ${t(
+            reopened === 1
+              ? "documents.digest.reopenedOne"
+              : "documents.digest.reopened",
+            { count: reopened },
+          )}`
+        : t("documents.digest.generated");
+      toast.success(message);
+      onChanged?.();
+    } catch (err) {
+      toast.error(
+        err.message === "NETWORK_ERROR"
+          ? t("errors.network")
+          : err.message || t("documents.digest.failed"),
+      );
+    } finally {
+      setGeneratingNote(false);
     }
   };
 
@@ -298,7 +481,7 @@ export function CompanyBriefModal({ open, onClose, onChanged }) {
           )}
 
           <div className="flex gap-1 rounded-xl border border-navy-100 bg-white p-1 dark:border-navy-800 dark:bg-navy-900">
-            {["edit", "versions"].map((item) => (
+            {["edit", "versions", "learned"].map((item) => (
               <button
                 key={item}
                 type="button"
@@ -373,7 +556,7 @@ export function CompanyBriefModal({ open, onClose, onChanged }) {
                 })}
               </p>
             </div>
-          ) : (
+          ) : tab === "versions" ? (
             <div className="space-y-2">
               {!versions.length ? (
                 <p className="text-sm muted">{t("documents.brief.noVersions")}</p>
@@ -429,6 +612,13 @@ export function CompanyBriefModal({ open, onClose, onChanged }) {
                 ))
               )}
             </div>
+          ) : (
+            <LearnedNote
+              data={digest}
+              onGenerate={generateNote}
+              generating={generatingNote}
+              loading={digestLoading}
+            />
           )}
         </div>
       )}

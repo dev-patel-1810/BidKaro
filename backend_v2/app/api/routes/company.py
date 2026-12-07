@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import AuthContext, get_auth_context
 from app.core.db import get_db
 from app.core.errors import BadRequest
+from app.core.settings import get_settings
 from app.repositories.identity import AuditRepository
 from app.schemas.auth import CompanyOut
 from app.schemas.company import (
@@ -25,6 +26,7 @@ from app.schemas.company import (
     ExperiencePatch,
 )
 from app.services.company_brief import CompanyBriefService, payload_terms
+from app.services.company_digest import DIGEST_VERSION, DigestService
 from app.services.company_intel import ABOUT_COMPANY_TYPE, CompanyDocumentIntelService
 from app.services.company_service import CompanyService
 from app.services.company_understanding import CompanyUnderstandingService
@@ -174,6 +176,135 @@ def activate_brief(
         "terms": payload_terms(row.payload),
         "rules_version": row.prompt_version,
     }
+
+
+@router.get("/digest")
+def get_digest(
+    context: AuthContext = Depends(get_auth_context),
+    session: Session = Depends(get_db),
+) -> dict:
+    """The learned note and the decisions behind it.
+
+    With no note yet, the decisions are still returned so the panel can say
+    "3 decisions are waiting to be written into a note" instead of pretending
+    the company has taught nothing.
+    """
+
+    settings = get_settings()
+    service = DigestService(session)
+    row = service.current(context.company.id)
+    decisions = service.decisions(context.company.id)
+    pending = service.pending(context.company.id)
+    if row is None:
+        pending = {"new": len(decisions), "expired": 0}
+    return {
+        "digest": DigestService.out(row),
+        "decisions": decisions,
+        "pending": pending,
+        "schedule": service.schedule_out(context.company.id),
+        "feedback_enabled": settings.feedback_enabled,
+        "expiry_days": settings.feedback_expiry_days,
+        "rules_version": DIGEST_VERSION,
+    }
+
+
+@router.post("/digest/generate")
+def generate_digest(
+    context: AuthContext = Depends(get_auth_context),
+    session: Session = Depends(get_db),
+) -> dict:
+    """Regenerate the note from the current decisions.
+
+    The note is never hand-edited. A new note is a new signature, so a stored
+    AI answer produced under the old note re-opens as ``pending``; the response
+    says how many answers that affects. The re-check itself is the normal
+    bounded background pass, not an unbounded call from this request.
+    """
+
+    service = DigestService(session)
+    previous = service.current(context.company.id)
+    row = service.generate(context.company, actor_user_id=context.user.id)
+    # Only the answers whose own scoped pair signature changed are re-opened;
+    # the number is the blast radius of this note, not the judged corpus size.
+    reopened = service.reopened_count(context.company.id)
+    AuditRepository(session).log(
+        company_id=context.company.id,
+        actor_user_id=context.user.id,
+        action="company.digest_generated",
+        entity_type="company_relevance_digest",
+        entity_id=row.id,
+        after={
+            "version": row.version,
+            "previous_version": getattr(previous, "version", None),
+            "reopened": reopened,
+        },
+    )
+    session.commit()
+    decisions = service.decisions(context.company.id)
+    return {
+        "digest": DigestService.out(row),
+        "decisions": decisions,
+        "pending": service.pending(context.company.id),
+        "reopened": reopened,
+        "feedback_enabled": get_settings().feedback_enabled,
+        "expiry_days": get_settings().feedback_expiry_days,
+        "rules_version": DIGEST_VERSION,
+    }
+
+
+@router.get("/digest/versions")
+def list_digest_versions(
+    context: AuthContext = Depends(get_auth_context),
+    session: Session = Depends(get_db),
+) -> dict:
+    service = DigestService(session)
+    rows = service.repository.versions(context.company.id)
+    return {
+        "items": [DigestService.version_out(row) for row in rows],
+        "next": None,
+    }
+
+
+@router.get("/feedback")
+def list_feedback(
+    context: AuthContext = Depends(get_auth_context),
+    session: Session = Depends(get_db),
+) -> dict:
+    """The decisions the matcher is using, with expiry, for transparency."""
+
+    settings = get_settings()
+    service = DigestService(session)
+    decisions = service.decisions(context.company.id)
+    return {
+        "items": decisions,
+        "pending": service.pending(context.company.id),
+        "enabled": settings.feedback_enabled,
+        "expiry_days": settings.feedback_expiry_days,
+    }
+
+
+@router.delete("/feedback/expired")
+def purge_expired_feedback(
+    context: AuthContext = Depends(get_auth_context),
+    session: Session = Depends(get_db),
+) -> dict:
+    """Delete decisions that have already stopped counting.
+
+    The read path ignores an expired decision already, so this changes no
+    answer; it is a data-retention action a human chooses.
+    """
+
+    service = DigestService(session)
+    removed = service.purge_expired(context.company.id)
+    AuditRepository(session).log(
+        company_id=context.company.id,
+        actor_user_id=context.user.id,
+        action="company.feedback_purged",
+        entity_type="company_relevance_feedback",
+        after={"removed": removed},
+    )
+    session.commit()
+    return {"removed": removed}
 
 
 @router.get("/documents")

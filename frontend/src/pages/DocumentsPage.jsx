@@ -507,7 +507,6 @@ export function DocumentsPage() {
       <CompanyUnderstandingModal
         open={understandingOpen}
         onClose={() => setUnderstandingOpen(false)}
-        onChanged={load}
       />
 
       <CompanyBriefModal

@@ -23,6 +23,8 @@ from __future__ import annotations
 
 from app.discovery.work_text import (
     CONNECTORS,
+    GENERIC_TERM_WORDS,
+    PROCESS_WORDS,
     clean_term,
     normalize_text,
     term_tokens,
@@ -57,6 +59,7 @@ SUPPORT_WORDS = frozenset(
         "report",
         "reporting",
         "retrieval",
+        "revision",
         "service",
         "services",
         "solution",
@@ -69,44 +72,12 @@ SUPPORT_WORDS = frozenset(
 
 #: Bare technology, document and delivery words. A phrase made only of these is
 #: recall-only: ``web pages`` may find a notice, but it cannot rank one.
-GENERIC_WORDS = frozenset(
-    {
-        "annual",
-        "app",
-        "apps",
-        "application",
-        "applications",
-        "computer",
-        "computers",
-        "data",
-        "digital",
-        "document",
-        "documents",
-        "entry",
-        "hardware",
-        "information",
-        "it",
-        "monthly",
-        "page",
-        "pages",
-        "portal",
-        "portals",
-        "provide",
-        "providing",
-        "software",
-        "system",
-        "systems",
-        "technical",
-        "technology",
-        "technologies",
-        "version",
-        "web",
-        "webpage",
-        "webpages",
-        "website",
-        "yearly",
-    }
-)
+#:
+#: This is the *same* set the partial matcher uses (:data:`GENERIC_TERM_WORDS`
+#: in :mod:`app.discovery.work_text`). There is one definition because two
+#: copies drifted: the role classifier once treated ``data centre`` as
+#: recall-only while the matcher treated it as work evidence.
+GENERIC_WORDS = GENERIC_TERM_WORDS
 
 #: Only the narrow bare-word set makes a phrase generic. The broader work-text
 #: noise list contains real work nouns such as ``centre`` and ``construction``;
@@ -158,6 +129,23 @@ def is_generic(term: str) -> bool:
     return bool(tokens) and all(token in _GENERIC_VOCAB for token in tokens)
 
 
+def is_bare_process_word(term: str) -> bool:
+    """True for a single process verb with no object: ``processing``, ``handling``.
+
+    ``conversion`` is real work, but it is the work of an electrical notice, a
+    fuel-tank notice and a document notice alike. Without an object to narrow
+    it, the verb cannot say *which* work this is, so it may find a notice but
+    never rank one. A phrase such as ``data conversion`` keeps its object and
+    is unaffected.
+
+    This is the read-path half of the same rule the brief editor enforces when
+    a human tries to add such a word as core work.
+    """
+
+    tokens = _tokens(term)
+    return len(tokens) == 1 and tokens[0] in PROCESS_WORDS
+
+
 def is_support(term: str) -> bool:
     """True when the term describes delivery rather than the work itself.
 
@@ -190,6 +178,9 @@ def classify_term(term: str, *, confirmed: bool = False) -> str:
     if not text:
         return ROLE_GENERIC
     if is_generic(text):
+        return ROLE_GENERIC
+    if is_bare_process_word(text):
+        # "processing" and "conversion" can find a notice, not rank one.
         return ROLE_GENERIC
     if is_support(text):
         return ROLE_SUPPORT

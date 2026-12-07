@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import {
@@ -26,13 +26,15 @@ import { Badge, StatusBadge } from "../components/ui/Badge";
 import { SimilarityEvidence } from "../components/tender/SimilarityEvidence";
 import { useToast } from "../contexts/ToastContext";
 import {
+  aiStateLabelKey,
+  aiStateTone,
   DEFAULT_TENDER_SORT,
   scorePercent,
   scoreTone,
   TENDER_SORT_OPTIONS,
   tierTone,
 } from "../lib/discovery";
-import { formatDate } from "../lib/utils";
+import { cn, formatDate } from "../lib/utils";
 import {
   matchedTerms,
   tenderDeadline,
@@ -40,6 +42,7 @@ import {
   tenderStatus,
   tenderTitle,
 } from "../lib/tender";
+import { mergeTenderUpdates } from "../lib/tenderUpdates";
 
 const PAGE_SIZE = 10;
 
@@ -57,6 +60,12 @@ export function TendersPage() {
   const [error, setError] = useState("");
   const [removingId, setRemovingId] = useState(null);
   const [markingId, setMarkingId] = useState(null);
+  const cursorRef = useRef(null);
+  const itemsRef = useRef([]);
+
+  useEffect(() => {
+    itemsRef.current = tenders;
+  }, [tenders]);
 
   // "My tenders" is the saved and bid-preparation set, not the whole
   // discovery corpus. One server query returns it a page at a time, so the
@@ -76,6 +85,9 @@ export function TendersPage() {
       setTenders(data.items || []);
       setTotal(data.total ?? data.items?.length ?? 0);
       setPages(data.pages ?? 1);
+      // The saved list is patched from the same change feed as Discover, so a
+      // dismissal or a deadline in another tab does not need a full reload.
+      cursorRef.current = data.server_time || new Date().toISOString();
     } catch (err) {
       setError(err.message === "NETWORK_ERROR" ? t("errors.network") : err.message || t("errors.generic"));
     } finally {
@@ -86,6 +98,48 @@ export function TendersPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  // Patch the saved list in place when a card's state moves. The saved set is
+  // small, so a removed row is dropped at once; there is no full reload.
+  const pollUpdates = useCallback(async () => {
+    const since = cursorRef.current;
+    if (!since) return;
+    if (
+      typeof document !== "undefined" &&
+      document.visibilityState === "hidden"
+    ) {
+      return;
+    }
+    try {
+      const updates = await api.get(
+        `/tenders/updates?since=${encodeURIComponent(since)}&limit=100`,
+      );
+      cursorRef.current = updates.cursor || since;
+      // Only a card on this page can animate out; the total is decremented by
+      // the rows that were actually shown, not by every changed id.
+      const { removed } = mergeTenderUpdates(itemsRef.current, updates);
+      const patches = new Map(
+        (updates.items || []).map((row) => [row.id, row]),
+      );
+      if (!removed.size && !patches.size) return;
+      setTenders((rows) => mergeTenderUpdates(rows, updates).rows);
+      if (removed.size) {
+        // Let the card animate out before it leaves the list, exactly as the
+        // Discover feed does, so a removal is visible instead of a jump.
+        window.setTimeout(() => {
+          setTenders((rows) => rows.filter((row) => !removed.has(row.id)));
+          setTotal((value) => Math.max(0, value - removed.size));
+        }, 320);
+      }
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+    }
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setInterval(pollUpdates, 5000);
+    return () => window.clearInterval(timer);
+  }, [pollUpdates]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -198,28 +252,44 @@ export function TendersPage() {
                 // The portal said this cycle is over. Its old details are not a
                 // live tender, so the card states only what happened.
                 return (
-                  <Card
+                  <div
                     key={tender.id}
-                    className="border-amber-200 dark:border-amber-900/50"
+                    className={cn(
+                      "transition-all duration-300",
+                      tender._removing
+                        ? "pointer-events-none -translate-y-1 scale-[0.98] opacity-0"
+                        : "opacity-100",
+                    )}
                   >
-                    <CardContent className="flex items-start gap-3">
-                      <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300">
-                        <Ban className="h-5 w-5" />
-                      </span>
-                      <div className="min-w-0">
-                        <p className="text-sm font-semibold text-navy-900 dark:text-white">
-                          {t("tenders.terminated.title")}
-                        </p>
-                        <p className="mt-1 text-sm muted">
-                          {t("tenders.terminated.message")}
-                        </p>
-                      </div>
-                    </CardContent>
-                  </Card>
+                    <Card className="border-amber-200 dark:border-amber-900/50">
+                      <CardContent className="flex items-start gap-3">
+                        <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-300">
+                          <Ban className="h-5 w-5" />
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-navy-900 dark:text-white">
+                            {t("tenders.terminated.title")}
+                          </p>
+                          <p className="mt-1 text-sm muted">
+                            {t("tenders.terminated.message")}
+                          </p>
+                        </div>
+                      </CardContent>
+                    </Card>
+                  </div>
                 );
               }
               return (
-              <Card key={tender.id} className="transition hover:border-teal-200 hover:shadow-pop">
+              <div
+                key={tender.id}
+                className={cn(
+                  "transition-all duration-300",
+                  tender._removing
+                    ? "pointer-events-none -translate-y-1 scale-[0.98] opacity-0"
+                    : "opacity-100",
+                )}
+              >
+              <Card className="transition hover:border-teal-200 hover:shadow-pop">
                 <CardContent className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                   <div className="flex min-w-0 items-start gap-3">
                     <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-navy-100 text-navy-600 dark:bg-navy-800 dark:text-navy-300">
@@ -251,6 +321,13 @@ export function TendersPage() {
                           <Badge tone={scoreTone(fit)}>
                             {t("discover.relevance", {
                               percent: scorePercent(fit),
+                            })}
+                          </Badge>
+                        ) : null}
+                        {aiStateLabelKey(relevance.ai_state) ? (
+                          <Badge tone={aiStateTone(relevance.ai_state)}>
+                            {t(aiStateLabelKey(relevance.ai_state), {
+                              defaultValue: relevance.ai_state,
                             })}
                           </Badge>
                         ) : null}
@@ -314,6 +391,7 @@ export function TendersPage() {
                   </div>
                 </CardContent>
               </Card>
+              </div>
               );
             })}
           </div>

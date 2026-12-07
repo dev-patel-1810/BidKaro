@@ -31,7 +31,7 @@ from sqlalchemy.orm import Session
 from app.core.errors import BadRequest, ServiceUnavailable
 from app.core.settings import Settings, get_settings
 from app.core.time import utcnow
-from app.discovery.relevance import band_score
+from app.discovery.relevance import RULES_VERSION, band_score
 from app.discovery.roles import classify_term
 from app.integrations.ai import AIError, AIProvider
 from app.models.corpus import Tender
@@ -59,9 +59,33 @@ from app.services.evidence import (
     EvidenceRetriever,
 )
 
-SIMILARITY_VERSION = "2026-11-22.1"
+SIMILARITY_VERSION = "2026-12-02.1"
 MAX_ANCHOR_CHARS = 1200
 MAX_REASON_CHARS = 600
+
+#: What the AI layer did with one rules verdict. The state is computed at read
+#: time from the rules verdict plus the stored answer, because the same answer
+#: can mean different things on different rungs:
+#:
+#: * ``not_needed`` - a full core phrase already decided the row;
+#: * ``pending``    - visible and waiting for a check (or the AI could not tell);
+#: * ``kept``       - the AI confirmed it and the row stays;
+#: * ``hidden``     - the AI read a different line of work, so it is out of the
+#:                    default list (never deleted, still reachable);
+#: * ``parked``     - the AI said no, but it contradicted a full core phrase, so
+#:                    a human settles it instead of the model hiding it.
+AI_STATE_NOT_NEEDED = "not_needed"
+AI_STATE_PENDING = "pending"
+AI_STATE_KEPT = "kept"
+AI_STATE_HIDDEN = "hidden"
+AI_STATE_PARKED = "parked"
+AI_STATES = (
+    AI_STATE_NOT_NEEDED,
+    AI_STATE_PENDING,
+    AI_STATE_KEPT,
+    AI_STATE_HIDDEN,
+    AI_STATE_PARKED,
+)
 
 SYSTEM_PROMPT = """You compare tender notices with a company's editable work brief.
 Return JSON only, in exactly this shape:
@@ -82,12 +106,20 @@ Rules, all mandatory:
   core or adjacent term. A support-only match can be "yes" only if the work is
   genuinely a support service the company provides; use match_type
   "support_only". A generic-only match is never enough for yes.
-- "not_sure" is a valid answer. Use it when the notice or the company side does
-  not state enough to tell. "no_evidence" is a valid match_type when neither
-  side has a usable line; never invent one.
+- Answer "no" when the notice names a kind of work and that work is not the
+  company's family: a lift maintenance contract, a medicine supply, a building
+  electrification, a cable-tray repair. This is the normal answer for a notice
+  that only shares a word such as "document", "system" or "maintenance" with
+  the brief. Do not use "not_sure" as a soft no: leaving a different kind of
+  work in the list is the error this check exists to prevent.
+- Answer "not_sure" only when the notice does not state enough to tell what the
+  work is (an unreadable or empty title, or a notice that only names a
+  department). If you can name the work and it is not the company's, answer
+  "no". "no_evidence" is a valid match_type when neither side has a usable
+  line; never invent one.
 - "tender_evidence" must copy an exact line from the tender title, work type or
-  requirement lines supplied. "company_evidence" must copy an exact line from
-  the company brief supplied. Never paraphrase either quote.
+  evidence lines supplied. "company_evidence" must copy an exact line from the
+  company brief supplied once above the batch. Never paraphrase either quote.
 - "match_type" must be exactly one of: exact_core, semantic_core, adjacent,
   support_only, generic_only, no_evidence.
   * exact_core: the company evidence is a core line and the tender uses that
@@ -100,7 +132,8 @@ Rules, all mandatory:
 - "title" is the notice's title exactly as supplied.
 - "reason" is one short sentence explaining the answer. It is not a score and
   must not mention eligibility, money, deadlines or whether to bid.
-- One judgment per tender id, using the id exactly as given. No other text.
+- One judgment for every tender id supplied, using the id exactly as given. A
+  batch of five notices needs five judgments. No other text.
 - A place, department name, college name, project acronym (NHAI, DCTE, MAHSR)
   or generic word (computer, document, entry, software, technical, high) is
   never evidence that the work is the company's. Decide from the kind of work.
@@ -113,8 +146,10 @@ Examples (tender title -> company evidence -> match_type -> answer):
 3. "Supply of desktop computers" -> core "document scanning" -> no_evidence -> no
 4. "Annual technical support for the portal" -> support "technical support" -> support_only -> yes
 5. "Housekeeping of a district hospital" -> core "document scanning" -> no_evidence -> no
-6. "Supply of medicines" -> core "document scanning" -> no_evidence -> not_sure
-7. "Web portal maintenance" -> generic "web pages" -> generic_only -> not_sure
+6. "Supply of medicines" -> core "document scanning" -> no_evidence -> no
+7. "Web portal maintenance" -> generic "web pages" -> generic_only -> no
+8. "Comprehensive annual maintenance of two lifts" -> core "document scanning"
+   -> no_evidence -> no
 """
 
 
@@ -158,9 +193,99 @@ def _match_rank(match_type: str | None) -> int | None:
     return MATCH_RANK.get(str(match_type))
 
 
-def judgment_payload(judgment, capability_names: dict[uuid.UUID, str]) -> dict[str, Any]:
+def judgment_is_current(judgment, digest_signature: str | None = None) -> bool:
+    """Whether a stored answer was written by the prompt this build uses.
+
+    The answer is a cache, not a fact: a new prompt, a new ladder or a new
+    digest can all change what the model would say. An old answer is kept for
+    history and ignored for visibility, which is what re-opens the rows the old
+    prompt hid. When ``digest_signature`` is supplied the stored answer must
+    also have been produced under the same learned note; ``None`` means the
+    caller does not have a digest (the base install, or a read that does not
+    use feedback) and only the prompt version is checked.
+    """
+
+    if judgment is None:
+        return False
+    if str(getattr(judgment, "prompt_version", "") or "") != SIMILARITY_VERSION:
+        return False
+    if digest_signature is not None:
+        stored = str(getattr(judgment, "digest_signature", "") or "")
+        if stored != (digest_signature or ""):
+            return False
+    return True
+
+
+def _core_phrases(verdict: dict[str, Any]) -> list[str]:
+    """The full core terms the rules matched, from a live or cached verdict.
+
+    A warmed verdict stores its reasons, not the role goes with them, so the
+    reasons the rules themselves wrote are read back. It is the same recovery
+    the cache already uses for the region flag, and it keeps a cached verdict
+    from behaving differently from a freshly computed one.
+    """
+
+    explicit = [str(item) for item in (verdict.get("core_terms") or [])]
+    if explicit:
+        return explicit
+    prefix = "Matches your core work: "
+    out: list[str] = []
+    for reason in verdict.get("reasons") or []:
+        text = str(reason)
+        if text.startswith(prefix):
+            out.append(text[len(prefix) :])
+    return out
+
+
+def ai_state_for(
+    verdict: dict[str, Any],
+    judgment=None,
+    digest_signature: str | None = None,
+    *,
+    human_relevant: bool = False,
+) -> str:
+    """The AI layer's state for one rules verdict, deterministically.
+
+    A miss is not a hide. An unjudged row is ``pending`` (shown), and a stale
+    answer is treated as missing so an improved prompt or digest can look at it
+    again. Only a current, unambiguous ``no`` removes a row from the default
+    list, and never when it contradicts evidence a human supplied: a whole core
+    phrase the rules matched, or the company's own decision that this tender is
+    relevant. The model is a reader, not the authority on the company's work.
+    """
+
+    from app.discovery.work_text import folded_tokens
+
+    tier = int(verdict.get("tier") or 7)
+    if not judgment_is_current(judgment, digest_signature):
+        # A core phrase already decided it, so asking the model again would only
+        # spend tokens to agree. Everything weaker is a candidate.
+        return AI_STATE_NOT_NEEDED if tier <= 2 else AI_STATE_PENDING
+
+    answer = str(getattr(judgment, "answer", "") or "")
+    if answer == "yes":
+        if bool(getattr(judgment, "needs_confirmation", False)):
+            return AI_STATE_PENDING
+        return AI_STATE_KEPT
+    if answer == "no":
+        full_core = [
+            term for term in _core_phrases(verdict) if len(folded_tokens(term)) >= 2
+        ]
+        if human_relevant or (tier <= 2 and full_core):
+            return AI_STATE_PARKED
+        return AI_STATE_HIDDEN
+    # ``unsure`` is a real answer, not a no: the row is shown and waits.
+    return AI_STATE_PENDING
+
+
+def judgment_payload(
+    judgment,
+    capability_names: dict[uuid.UUID, str],
+    digest_signature: str | None = None,
+) -> dict[str, Any]:
     return {
         "answer": judgment.answer,
+        "current": judgment_is_current(judgment, digest_signature),
         "title": getattr(judgment, "judged_title", None),
         "anchor_text": judgment.anchor_text,
         "anchor_verified": judgment.anchor_verified,
@@ -185,48 +310,106 @@ def adjust_verdict(
     verdict: dict[str, Any],
     judgment,
     capability_names: dict[uuid.UUID, str],
+    digest_signature: str | None = None,
+    *,
+    human_relevant: bool = False,
 ) -> dict[str, Any]:
     """Apply a cached judgment on top of the rules verdict, never into it.
 
     The verdict cache stays rules-only; a judgment is a second, later signal
-    and a human can revoke a capability. The evidence hierarchy is deterministic:
+    and a human can revoke a capability. The AI layer has five states, computed
+    by :func:`ai_state_for`:
 
-    * exact core -> tier 1;
-    * semantic core -> tier 2;
-    * adjacent -> tier 3 with the region, otherwise tier 4;
-    * support only -> tier 5 with the region, otherwise tier 6;
-    * generic only -> tier 6;
-    * a ``no`` -> tier 6 at the bottom of the visible list.
+    * ``not_needed`` - the rules already matched a whole core phrase;
+    * ``pending``    - shown, waiting for a check, or the model could not tell;
+    * ``kept``       - the model confirmed it; its evidence hierarchy decides
+      the rung (exact core -> 1, semantic core -> 2, adjacent -> 4, support or
+      generic only -> 6);
+    * ``hidden``     - the model read a different line of work, so the row
+      leaves the default list but is never deleted;
+    * ``parked``     - the model said no against a full core phrase; a human
+      settles that contradiction, so the row stays visible for review.
 
-    A ``yes`` without a verified tender-side line is stored as ``unsure`` and
-    never reaches this function. Neither answer changes eligibility or hides
-    the row.
+    The region is deliberately absent: the rules ladder treats it as a
+    tie-break, and the AI answer must not smuggle back a promotion the rules
+    no longer give. Neither answer changes eligibility.
     """
-
-    if judgment is None or judgment.answer == "unsure":
-        return verdict
 
     adjusted = {
         **verdict,
         "reasons": list(verdict.get("reasons") or []),
         "score": float(verdict.get("score") or 0.0),
         "tier": int(verdict.get("tier") or 7),
+        # What the rules alone said. The AI may lower the visible tier or set
+        # the bucket to hidden, so a reviewer needs both answers side by side.
+        "rules_bucket": verdict.get("bucket"),
+        "rules_tier": int(verdict.get("tier") or 7),
     }
     matched = list(verdict.get("matched_terms") or [])
-    region_match = bool(verdict.get("region_match"))
+    current = judgment_is_current(judgment, digest_signature)
+    state = ai_state_for(
+        verdict,
+        judgment,
+        digest_signature,
+        human_relevant=human_relevant,
+    )
+    adjusted["ai_state"] = state
+    #: Whether the stored answer was produced by this prompt and digest. A
+    #: pending row with a current answer is "checked but unsettled" (the model
+    #: could not tell, or its yes is unanchored), not "waiting for a check".
+    #: The distinction keeps the drain from re-asking an unchanged question and
+    #: lets the card say which one it is.
+    adjusted["ai_current"] = current
+    adjusted["ai_checked"] = state in {
+        AI_STATE_KEPT,
+        AI_STATE_HIDDEN,
+        AI_STATE_PARKED,
+    }
 
-    if judgment.answer == "no":
-        tier = 6
-        adjusted["tier"] = tier
-        adjusted["bucket"] = "possible"
-        adjusted["score"] = band_score(tier, max(1, len(matched)))
+    if state == AI_STATE_NOT_NEEDED:
+        return adjusted
+
+    if state == AI_STATE_PENDING:
+        if not judgment_is_current(judgment, digest_signature):
+            adjusted["reasons"].append(
+                "The AI has not checked this notice yet; it is shown as a "
+                "possible match and is not a finding."
+            )
+            return adjusted
+        # A strong badge is a claim the AI could not confirm. The row stays,
+        # one rung lower, because "the model could not tell" is not evidence
+        # that the work is the company's.
+        if adjusted["tier"] <= 3:
+            adjusted["tier"] = 4
+            adjusted["bucket"] = "possible"
+            adjusted["score"] = band_score(4, max(1, len(matched)))
         adjusted["reasons"].append(
-            "AI read this as a different line of work, so it is at the bottom "
-            "of the list; it is still shown and can be saved."
+            "The AI could not confirm this is your line of work, so it is shown "
+            "as possible rather than strong."
         )
         return adjusted
 
-    if judgment.answer != "yes":
+    if state == AI_STATE_HIDDEN:
+        adjusted["bucket"] = "hidden"
+        adjusted["reasons"].append(
+            "The AI read this as a different line of work, so it is out of the "
+            "default list. Nothing is deleted: show hidden rows or open the "
+            "notice to see the answer and disagree."
+        )
+        return adjusted
+
+    if state == AI_STATE_PARKED:
+        if human_relevant:
+            adjusted["reasons"].append(
+                "You marked this tender as relevant, so the AI's opposite reading "
+                "does not remove it. A human decision outranks the model here."
+            )
+        else:
+            adjusted["reasons"].append(
+                "The AI read this as a different line of work, but it matches a "
+                "whole phrase of your confirmed core work. A contradiction that "
+                "serious is a human decision, so the notice stays visible."
+            )
         return adjusted
 
     match_type = str(getattr(judgment, "match_type", "") or "")
@@ -235,15 +418,16 @@ def adjust_verdict(
     elif match_type == MATCH_SEMANTIC_CORE:
         tier = 2
     elif match_type == MATCH_ADJACENT:
-        tier = 3 if region_match else 4
+        tier = 4
     elif match_type == MATCH_SUPPORT:
-        tier = 5 if region_match else 6
+        tier = 6
     elif match_type == MATCH_GENERIC:
         tier = 6
     else:
         # Legacy rows written before the evidence hierarchy had no match_type.
-        # Keep their old behaviour: a confirmed match is strong.
-        tier = 1 if matched else 2
+        # An untyped yes is a matched company line, so it ranks as one core
+        # phrase rather than climbing to the top.
+        tier = 2 if matched else 4
 
     adjusted["tier"] = tier
     adjusted["bucket"] = "strong" if tier <= 3 else "possible"
@@ -329,19 +513,22 @@ def _brief_text(bundle: dict[str, Any]) -> str:
 
 
 def _tender_text(tender: Tender, bundle: dict[str, Any]) -> str:
+    # The company side is sent once, above the batch. Repeating it inside every
+    # tender block tripled the prompt and pushed the free Groq tier over its
+    # per-minute token limit, which turned one batch into three rate-limit
+    # waits. The tender side is trimmed the same way: three lines are enough to
+    # quote, and a long requirement set is not a second question.
+    lines = list(bundle.get("tender_lines") or [])[:3]
+    for line in lines:
+        line["text"] = trim(str(line.get("text") or ""), 240)
     return (
         f"tender_id: {tender.id}\n"
         f"title: {tender.work_title or '(no title)'}\n"
         f"work type: {tender.work_type or '(not stated)'}\n"
-        "Company evidence lines:\n"
+        "Tender evidence lines (quote one of these verbatim):\n"
         + _lines_text(
-            bundle.get("company_lines") or [],
-            empty="(no company evidence line was retrieved)",
-        )
-        + "\nTender evidence lines (quote one of these verbatim):\n"
-        + _lines_text(
-            bundle.get("tender_lines") or [],
-            empty="(no tender evidence line was retrieved)",
+            lines,
+            empty="(no tender evidence line was retrieved; the title is the evidence)",
         )
     )
 
@@ -391,9 +578,19 @@ class TenderSimilarityService:
 
     # ----------------------------------------------------------------- write
     def judge_one(
-        self, *, company: Company, tender: Tender, force: bool = False
+        self,
+        *,
+        company: Company,
+        tender: Tender,
+        force: bool = False,
+        digest_signature: str | None = None,
     ) -> dict[str, Any]:
-        judgments = self.judge_many(company=company, tenders=[tender], force=force)
+        judgments = self.judge_many(
+            company=company,
+            tenders=[tender],
+            force=force,
+            digest_signature=digest_signature,
+        )
         return judgments[tender.id]
 
     def judge_many(
@@ -402,6 +599,8 @@ class TenderSimilarityService:
         company: Company,
         tenders: list[Tender],
         force: bool = False,
+        digest_signature: str | None = None,
+        metrics: dict[str, Any] | None = None,
     ) -> dict[uuid.UUID, dict[str, Any]]:
         capabilities = self.understanding.confirmed_capabilities(company.id)
         brief_payload = self.briefs.current_payload(company.id)
@@ -418,9 +617,22 @@ class TenderSimilarityService:
             return {}
 
         capability_names = {row.id: row.name for row in capabilities}
+        if digest_signature is None:
+            # The note is global; the signature a notice is judged under is the
+            # pair-scoped one it actually references. Two notices that share no
+            # decided phrase therefore keep their answers when one is learned.
+            from app.services.company_digest import DigestService
+
+            digests = DigestService(self.session).signatures(company.id, tenders)
+        else:
+            digests = {tender.id: digest_signature for tender in tenders}
         content = {
             tender.id: self._input_hash(
-                company.id, tender, capabilities, brief_payload
+                company.id,
+                tender,
+                capabilities,
+                brief_payload,
+                digest_signature=digests[tender.id],
             )
             for tender in tenders
         }
@@ -433,6 +645,11 @@ class TenderSimilarityService:
             or cached.get(tender.id) is None
             or cached[tender.id].input_hash != content[tender.id]
         ]
+        if metrics is not None:
+            # The caller needs to know what this run actually asked about: a
+            # cached judgment is still a result, but it is not AI work done now.
+            metrics["judged_ids"] = [str(tender.id) for tender in pending]
+            metrics["skipped"] = len(tenders) - len(pending)
         if pending:
             if self.ai is None or not self.ai.configured:
                 raise ServiceUnavailable(
@@ -447,6 +664,7 @@ class TenderSimilarityService:
                     capabilities=capabilities,
                     brief_payload=brief_payload,
                     hashes=content,
+                    digests=digests,
                 )
 
         self.session.commit()
@@ -456,8 +674,35 @@ class TenderSimilarityService:
                 company_id=company.id, tender_id=tender.id
             )
             if judgment is not None:
-                result[tender.id] = judgment_payload(judgment, capability_names)
+                result[tender.id] = judgment_payload(
+                    judgment, capability_names, digests[tender.id]
+                )
         return result
+
+    def expected_input_hash(
+        self,
+        company_id: uuid.UUID,
+        tender: Tender,
+        *,
+        capabilities: list,
+        brief_payload: dict[str, Any] | None,
+        digest_signature: str = "",
+    ) -> str:
+        """The cache key a fresh answer would be stored under.
+
+        The background drain uses this to tell a current answer from a stale
+        one without spending a model call. It is the same hash ``judge_many``
+        compares, so the drain and the writer cannot disagree about whether an
+        answer is current.
+        """
+
+        return self._input_hash(
+            company_id,
+            tender,
+            capabilities,
+            brief_payload,
+            digest_signature=digest_signature,
+        )
 
     def _input_hash(
         self,
@@ -465,6 +710,8 @@ class TenderSimilarityService:
         tender: Tender,
         capabilities: list,
         brief_payload: dict[str, Any] | None,
+        *,
+        digest_signature: str = "",
     ) -> str:
         signature = [
             {
@@ -480,6 +727,11 @@ class TenderSimilarityService:
         return stable_hash(
             {
                 "rules_version": SIMILARITY_VERSION,
+                # The feedback digest is part of the question, so a digest that
+                # learned something new invalidates the old answer. It is a
+                # signature, never the text: the model's answer must not be
+                # reused because the wording changed.
+                "digest": digest_signature or "",
                 "capabilities": signature,
                 "brief": payload_signature(brief_payload),
                 "tender": tender_content_hash(tender),
@@ -494,6 +746,7 @@ class TenderSimilarityService:
         capabilities: list,
         brief_payload: dict[str, Any],
         hashes: dict[uuid.UUID, str],
+        digests: dict[uuid.UUID, str],
     ) -> None:
         retriever = EvidenceRetriever(self.session)
         bundles: dict[uuid.UUID, dict[str, Any]] = {}
@@ -515,7 +768,12 @@ class TenderSimilarityService:
         try:
             raw = self.ai.complete_json(system=SYSTEM_PROMPT, user=user)
             answer = JudgmentAnswerList.model_validate(raw)
-        except (AIError, ValueError, TypeError) as exc:
+        except AIError as exc:
+            raise ServiceUnavailable(
+                "The AI comparison could not be reached. Try again later.",
+                retry_after=getattr(exc, "retry_after", None),
+            ) from exc
+        except (ValueError, TypeError) as exc:
             raise ServiceUnavailable(
                 "The AI comparison could not be reached. Try again later."
             ) from exc
@@ -545,6 +803,7 @@ class TenderSimilarityService:
                 company_lines=bundles[tender.id].get("company_lines") or [],
                 tender_lines=bundles[tender.id].get("tender_lines") or [],
                 input_hash=hashes[tender.id],
+                digest_signature=digests[tender.id],
                 model=model,
             )
 
@@ -562,6 +821,7 @@ class TenderSimilarityService:
                 company_lines=bundles[tender.id].get("company_lines") or [],
                 tender_lines=bundles[tender.id].get("tender_lines") or [],
                 input_hash=hashes[tender.id],
+                digest_signature=digests[tender.id],
                 model=model,
                 unread=True,
             )
@@ -578,6 +838,7 @@ class TenderSimilarityService:
         tender_lines: list[dict[str, Any]],
         input_hash: str,
         model: str | None,
+        digest_signature: str = "",
         unread: bool = False,
     ) -> None:
         answer = _clean_answer(item.answer)
@@ -704,7 +965,8 @@ class TenderSimilarityService:
                 "matched_capability_ids": matched,
                 "model": model,
                 "prompt_version": SIMILARITY_VERSION,
-                "rules_version": SIMILARITY_VERSION,
+                "rules_version": RULES_VERSION,
+                "digest_signature": digest_signature or "",
                 "judged_at": utcnow(),
             },
         )

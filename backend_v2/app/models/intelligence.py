@@ -6,6 +6,7 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
     ForeignKey,
     Integer,
@@ -182,7 +183,131 @@ class CompanyRelevanceFeedback(Base):
     matched_terms: Mapped[list[str]] = mapped_column(
         ARRAY(Text), nullable=False, server_default=text("'{}'::text[]")
     )
+    #: How the signal was recorded: ``save``, ``not_relevant`` or ``review``.
+    #: Kept so the digest can quote the human action, not just the verdict.
+    source: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'save'")
+    )
+    #: When the human last affirmed this decision. Re-affirming resets the
+    #: expiry clock; it does not create a second signal.
+    last_affirmed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    #: A decision stops counting when this passes. The window is a product
+    #: policy (``FEEDBACK_EXPIRY_DAYS``), never a ranking constant.
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=text("now() + interval '182 days'"),
+    )
     created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class AICallEvent(Base):
+    """One provider call, recorded when it was made.
+
+    The budget is a count over a window, not a mutable counter: a worker that
+    crashes after spending a call has still spent it, and two workers cannot
+    disagree about a number neither of them stores. A row is tiny and is pruned
+    after the retention window by the recorder itself.
+    """
+
+    __tablename__ = "ai_call_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    company_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("companies.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    #: What spent the call: ``drain_similarity``, ``judge_tender_similarity``.
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    calls: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("1")
+    )
+    occurred_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class CompanyDigestSchedule(Base):
+    """When a company's learned note is next due to be rewritten.
+
+    The note is batched, not regenerated on every click: one decision rarely
+    changes the lesson, and a note per click would re-open the whole judged
+    queue for no new signal. The row is the durable promise that the batch is
+    not forgotten -- a job that runs at the due time, not a timer in a browser.
+    """
+
+    __tablename__ = "company_digest_schedule"
+
+    company_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("companies.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    #: Decisions recorded since the last successful note.
+    pending: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    #: The instant the batch is due, or ``None`` while it is below threshold.
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class CompanyRelevanceDigest(Base):
+    """The prose note written from a company's own relevance decisions.
+
+    A digest is generated, never hand-edited: the human changes a decision by
+    saving, setting aside or reviewing a notice, and the note is regenerated.
+    It is versioned so a judgment can name the note it was produced under.
+    ``payload`` holds the prose and the exact decisions it cites; the signature
+    covers only the decisions, so rewording the note does not invalidate an
+    answer but adding or losing a decision does.
+    """
+
+    __tablename__ = "company_relevance_digests"
+    __table_args__ = (
+        UniqueConstraint(
+            "company_id",
+            "version",
+            name="uq_company_relevance_digests_company_version",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=text("gen_random_uuid()")
+    )
+    company_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("companies.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    is_current: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false")
+    )
+    source_kind: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default=text("'generated'")
+    )
+    payload: Mapped[dict] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    prompt_version: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 

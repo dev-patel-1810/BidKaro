@@ -32,6 +32,7 @@ from app.repositories.identity import AuditRepository
 from app.services import storage
 from app.services.corpus_rules import manual_dedupe_key, trim
 from app.services.company_brief import CompanyBriefService, payload_terms
+from app.services.company_digest import DigestService
 from app.services.document_service import DocumentService
 from app.services.similarity import adjust_verdict, judgment_payload
 from app.services.workflow import WorkflowService
@@ -61,6 +62,22 @@ class TenderService:
         #: The cached similarity answer shown on the last ``list`` call, keyed
         #: by tender id. ``None`` means "no answer yet", not "not similar".
         self.last_similarity: dict[uuid.UUID, dict[str, Any] | None] = {}
+        #: How many rows the AI layer is waiting on, hid, could not tell about,
+        #: or parked on the last ``list`` call. It is the whole prefiltered set,
+        #: not the page, so the counter under the list is about the corpus
+        #: rather than this page. ``pending`` is a real queue: a row with no
+        #: answer or a stale one. ``unsure`` is a settled answer the model could
+        #: not give, so it is counted apart and never promised as work in
+        #: progress (the drain deliberately does not re-ask it).
+        self.last_ai_counts: dict[str, int] = {
+            "pending": 0,
+            "unsure": 0,
+            "hidden": 0,
+            "parked": 0,
+            "kept": 0,
+        }
+        #: The learned-note signature the last ``list`` call judged against.
+        self.last_digest_signature: str = ""
         self.understanding = CompanyUnderstandingRepository(session)
         self.similarity = SimilarityRepository(session)
         self.briefs = CompanyBriefService(session)
@@ -120,20 +137,342 @@ class TenderService:
             )
             return list(rows)[offset : offset + limit], len(rows)
 
+        prefilter = None if include_hidden else self.prefilter_patterns(company)
+
+        rows = self.tenders.list_for_company(
+            company.id,
+            closing_after=closing_after,
+            saved=saved,
+            bidding=bidding,
+            mine=mine,
+            include_dismissed=include_dismissed,
+            query=query,
+            sort=sort,
+            match_patterns=prefilter,
+        )
+
+        visible = self.evaluate(company, rows, include_hidden=include_hidden)
+
+        if sort == MATCH_ORDER:
+            # The fit is a read-time verdict, so the only honest place to order
+            # by it is here, after the gate and before the page is cut. Newest
+            # first breaks a tie: a 55% tender found on the 13th still sits
+            # above a 50% one found today, and two equal fits sit newest first.
+            visible.sort(key=self._match_order_key)
+        return visible[offset : offset + limit], len(visible)
+
+    def evaluate(
+        self,
+        company,
+        rows: list[tuple[Tender, Any]],
+        *,
+        include_hidden: bool = False,
+    ) -> list[Tender]:
+        """Compute the read-time verdict for a set of corpus rows.
+
+        ``list`` and the background AI review both call this, so the queue the
+        review drains is exactly the set the page shows: the same profile
+        context, the same cached rules verdict, the same feedback weight and the
+        same digest signature. It fills the ``last_*`` maps the list route reads
+        and returns the rows that belong in the default view.
+        """
+
         from app.discovery.relevance import (
             RULES_VERSION,
             classify,
-            company_profile_dict,
-            company_terms,
-            prefilter_terms,
             profile_signature,
         )
         from app.repositories.intelligence import (
             FeedbackRepository,
             VerdictRepository,
             stable_hash,
-            tender_content_hash,
             verdict_input_hash,
+        )
+
+        understanding_terms = self.understanding_terms(company)
+        brief_terms = self.brief_terms(company)
+
+        feedback_repo = FeedbackRepository(self.session)
+        # The master switch stops both collecting and using feedback. The
+        # expiry window is applied here too: an expired decision is not a
+        # signal, so it must not move a score or a cache key.
+        if self.settings.feedback_enabled:
+            negative = feedback_repo.negative_work_types(company.id)
+            feedback_rows = feedback_repo.list_for_company(
+                company.id, active_only=True
+            )
+            digest_service = DigestService(self.session)
+            digest_signatures = digest_service.signatures(
+                company.id, [tender for tender, _link in rows]
+            )
+        else:
+            negative = {}
+            feedback_rows = []
+            digest_signatures = {}
+        # A company's own "relevant" is a human answer, not a hint. It outranks
+        # the model, so an AI "no" against it parks the row instead of hiding it.
+        human_relevant_ids = {
+            row.tender_id for row in feedback_rows if row.verdict == "relevant"
+        }
+
+        profile_hash = stable_hash(
+            profile_signature(
+                company,
+                understanding_terms=understanding_terms,
+                brief_terms=brief_terms,
+            )
+        )
+        feedback_hash = stable_hash(
+            [(str(item.tender_id), item.verdict) for item in feedback_rows]
+        )
+        cached = VerdictRepository(self.session).get_many(
+            company.id, [tender.id for tender, _link in rows]
+        )
+        # The similarity answer is a later, human-revocable signal. It is read
+        # once per page and applied on top of the rules verdict, never written
+        # into the verdict cache: a revoked capability must be able to change
+        # the answer without a migration of stored scores.
+        similarity_rows = self.similarity.get_many(
+            company.id, [tender.id for tender, _link in rows]
+        )
+        similarity_names = self.capability_names(company)
+
+        self.last_verdicts: dict[uuid.UUID, dict[str, Any]] = {}
+        self.last_links: dict[uuid.UUID, Any] = {}
+        self.last_ai_counts = {
+            "pending": 0,
+            "unsure": 0,
+            "hidden": 0,
+            "parked": 0,
+            "kept": 0,
+        }
+        self.last_digest_signature = ""
+        visible: list[Tender] = []
+        for tender, link in rows:
+            self.last_links[tender.id] = link
+            digest_signature = digest_signatures.get(tender.id, "")
+            verdict = self._verdict(
+                company,
+                tender,
+                negative=negative,
+                profile_hash=profile_hash,
+                feedback_hash=feedback_hash,
+                cached=cached.get(tender.id),
+                classify=classify,
+                rules_version=RULES_VERSION,
+                verdict_input_hash=verdict_input_hash,
+                understanding_terms=understanding_terms,
+                brief_terms=brief_terms,
+            )
+            judgment = similarity_rows.get(tender.id)
+            # Always apply, even with no judgment: the state has to say
+            # ``not_needed`` or ``pending`` for an unjudged row, not stay blank.
+            verdict = adjust_verdict(
+                verdict,
+                judgment,
+                similarity_names,
+                digest_signature,
+                human_relevant=tender.id in human_relevant_ids,
+            )
+            self.last_verdicts[tender.id] = verdict
+            state = verdict.get("ai_state")
+            saved_or_bidding = link is not None and bool(
+                link.saved_at or link.bidding_at
+            )
+            if (
+                state == "pending"
+                and verdict.get("bucket") != "hidden"
+                and not saved_or_bidding
+            ):
+                # A current "unsure" is a finished answer, not a queued
+                # question. Counting it as "waiting" made the badge promise a
+                # check the drain deliberately never repeats; it is counted
+                # apart so the queue number stays honest.
+                if verdict.get("ai_current"):
+                    self.last_ai_counts["unsure"] += 1
+                else:
+                    self.last_ai_counts["pending"] += 1
+            elif state == "hidden" and not saved_or_bidding:
+                # A saved row or a bid in preparation stays visible whatever the
+                # answer, so counting it as hidden would overstate the queue.
+                self.last_ai_counts["hidden"] += 1
+            elif state == "parked":
+                self.last_ai_counts["parked"] += 1
+            elif state == "kept":
+                self.last_ai_counts["kept"] += 1
+            self.last_similarity[tender.id] = (
+                judgment_payload(judgment, similarity_names, digest_signature)
+                if judgment is not None
+                else None
+            )
+            if include_hidden:
+                visible.append(tender)
+            elif saved_or_bidding:
+                visible.append(tender)
+            elif tender.source_type == "manual_upload" or verdict["bucket"] != "hidden":
+                visible.append(tender)
+        return visible
+
+    def updates(
+        self,
+        company,
+        *,
+        since: datetime | None,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        """What changed for this company since a cursor.
+
+        The page patches cards in place instead of reloading the list. The feed
+        is built from the three rows that can move a card: the AI answer, the
+        rules verdict (a profile or feedback edit) and the company's own
+        saved/dismissed/bidding row. A re-published notice is included too,
+        because its content hash changes the verdict. Only the changed ids are
+        evaluated, so a poll costs a lookup rather than a list pass.
+
+        ``cursor`` is the newest change actually returned. Re-sending a row is
+        harmless, and the client can patch by id, so a boundary is a duplicate
+        rather than a gap.
+        """
+
+        from sqlalchemy import and_, select
+        from datetime import timezone
+
+        from app.models.assessment import CompanyTender
+        from app.models.intelligence import CompanyTenderVerdict
+        from app.models.understanding import TenderSimilarityJudgment
+
+        server_time = utcnow()
+        if since is not None and since.tzinfo is None:
+            since = since.replace(tzinfo=timezone.utc)
+        if since is None:
+            return {
+                "rows": [],
+                "cursor": server_time,
+                "server_time": server_time,
+                "more": False,
+            }
+
+        changes: dict[uuid.UUID, datetime] = {}
+
+        def _collect(model) -> None:
+            statement = (
+                select(model.tender_id, model.updated_at)
+                .where(
+                    model.company_id == company.id,
+                    model.updated_at > since,
+                )
+                .order_by(model.updated_at.asc())
+                .limit(limit * 4)
+            )
+            for tender_id, updated_at in self.session.execute(statement).all():
+                if tender_id is None:
+                    continue
+                current = changes.get(tender_id)
+                if current is None or updated_at > current:
+                    changes[tender_id] = updated_at
+
+        for model in (
+            TenderSimilarityJudgment,
+            CompanyTenderVerdict,
+            CompanyTender,
+        ):
+            _collect(model)
+
+        # A notice that was re-read or re-published can change its verdict
+        # without any company row moving.
+        tender_changes = self.session.execute(
+            select(Tender.id, Tender.updated_at)
+            .where(
+                Tender.updated_at > since,
+                Tender.deleted_at.is_(None),
+                Tender.merged_into_tender_id.is_(None),
+            )
+            .order_by(Tender.updated_at.asc())
+            .limit(limit * 4)
+        ).all()
+        for tender_id, updated_at in tender_changes:
+            current = changes.get(tender_id)
+            if current is None or updated_at > current:
+                changes[tender_id] = updated_at
+
+        ordered = sorted(changes.items(), key=lambda item: (item[1], str(item[0])))
+        more = len(ordered) > limit
+        taken = ordered[:limit]
+        ids = [tender_id for tender_id, _at in taken]
+        cursor = taken[-1][1] if taken else since
+
+        if not ids:
+            return {
+                "rows": [],
+                "cursor": cursor,
+                "server_time": server_time,
+                "more": False,
+            }
+
+        rows = [
+            (tender, link)
+            for tender, link in self.session.execute(
+                select(Tender, CompanyTender)
+                .outerjoin(
+                    CompanyTender,
+                    and_(
+                        CompanyTender.tender_id == Tender.id,
+                        CompanyTender.company_id == company.id,
+                    ),
+                )
+                .where(
+                    Tender.id.in_(ids),
+                    Tender.deleted_at.is_(None),
+                    Tender.merged_into_tender_id.is_(None),
+                )
+            ).all()
+        ]
+        visible_ids = {tender.id for tender in self.evaluate(company, rows)}
+        by_id = {tender.id: (tender, link) for tender, link in rows}
+
+        result: list[tuple[Tender, Any, bool]] = []
+        for tender_id in ids:
+            pair = by_id.get(tender_id)
+            if pair is None:
+                # Deleted or merged since the cursor: the card goes away.
+                continue
+            tender, link = pair
+            saved_or_bidding = link is not None and bool(
+                link.saved_at or link.bidding_at
+            )
+            dismissed = link is not None and link.dismissed_at is not None
+            closed = (
+                tender.closing_at is not None and tender.closing_at < server_time
+            )
+            terminated = str(getattr(tender, "cycle_state", "active")) != "active"
+            visible = (
+                tender.id in visible_ids
+                and not dismissed
+                and not terminated
+                and (not closed or saved_or_bidding)
+            )
+            result.append((tender, link, visible))
+
+        return {
+            "rows": result,
+            "cursor": cursor,
+            "server_time": server_time,
+            "more": more,
+        }
+
+    def prefilter_patterns(self, company) -> list[str] | None:
+        """The work-word narrowing the list uses, exposed for the review tool.
+
+        The review surface needs the same superset: "rejected by rules" means
+        the notice mentioned something the company declared and the gate still
+        said no. Using a different query there would show unrelated notices as
+        if the gate had rejected them.
+        """
+
+        from app.discovery.relevance import (
+            company_profile_dict,
+            company_terms,
+            prefilter_terms,
         )
 
         understanding_terms = self.understanding_terms(company)
@@ -150,101 +489,13 @@ class TenderService:
             + groups["support"]
             + groups["generic"]
         )
-        # Dedupe: two terms can share a plural, a spelling or a reversed word
-        # order, and a repeated LIKE only costs the query plan. The list is a
-        # *superset* narrowing, so it must not silently lose a term to a
-        # ceiling: every declared phrase is kept, however many there are, and a
-        # tender that matches only the last one still reaches the gate. The
-        # narrowing is skipped only for the explicit "show everything" view.
         patterns = list(
             dict.fromkeys(
                 f"%{like_pattern(variant)[1:-1]}%"
                 for variant in prefilter_terms(terms)
             )
         )
-        prefilter = None if include_hidden else (patterns or None)
-
-        rows = self.tenders.list_for_company(
-            company.id,
-            closing_after=closing_after,
-            saved=saved,
-            bidding=bidding,
-            mine=mine,
-            include_dismissed=include_dismissed,
-            query=query,
-            sort=sort,
-            match_patterns=prefilter,
-        )
-
-        feedback_repo = FeedbackRepository(self.session)
-        negative = feedback_repo.negative_work_types(company.id)
-
-        profile_hash = stable_hash(
-            profile_signature(
-                company,
-                understanding_terms=understanding_terms,
-                brief_terms=brief_terms,
-            )
-        )
-        feedback_hash = stable_hash(
-            [
-                (str(item.tender_id), item.verdict)
-                for item in feedback_repo.list_for_company(company.id)
-            ]
-        )
-        cached = VerdictRepository(self.session).get_many(
-            company.id, [tender.id for tender, _link in rows]
-        )
-        # The similarity answer is a later, human-revocable signal. It is read
-        # once per page and applied on top of the rules verdict, never written
-        # into the verdict cache: a revoked capability must be able to change
-        # the answer without a migration of stored scores.
-        similarity_rows = self.similarity.get_many(
-            company.id, [tender.id for tender, _link in rows]
-        )
-        similarity_names = self.capability_names(company)
-
-        self.last_verdicts: dict[uuid.UUID, dict[str, Any]] = {}
-        self.last_links: dict[uuid.UUID, Any] = {}
-        visible: list[Tender] = []
-        for tender, link in rows:
-            self.last_links[tender.id] = link
-            verdict = self._verdict(
-                company,
-                tender,
-                negative=negative,
-                profile_hash=profile_hash,
-                feedback_hash=feedback_hash,
-                cached=cached.get(tender.id),
-                classify=classify,
-                rules_version=RULES_VERSION,
-                verdict_input_hash=verdict_input_hash,
-                understanding_terms=understanding_terms,
-                brief_terms=brief_terms,
-            )
-            judgment = similarity_rows.get(tender.id)
-            if judgment is not None:
-                verdict = adjust_verdict(verdict, judgment, similarity_names)
-            self.last_verdicts[tender.id] = verdict
-            self.last_similarity[tender.id] = (
-                judgment_payload(judgment, similarity_names)
-                if judgment is not None
-                else None
-            )
-            if include_hidden:
-                visible.append(tender)
-            elif link is not None and (link.saved_at or link.bidding_at):
-                visible.append(tender)
-            elif tender.source_type == "manual_upload" or verdict["bucket"] != "hidden":
-                visible.append(tender)
-
-        if sort == MATCH_ORDER:
-            # The fit is a read-time verdict, so the only honest place to order
-            # by it is here, after the gate and before the page is cut. Newest
-            # first breaks a tie: a 55% tender found on the 13th still sits
-            # above a 50% one found today, and two equal fits sit newest first.
-            visible.sort(key=self._match_order_key)
-        return visible[offset : offset + limit], len(visible)
+        return patterns or None
 
     def _match_order_key(self, tender: Tender) -> tuple[int, float, float]:
         verdict = self.last_verdicts.get(tender.id, {})
@@ -328,8 +579,13 @@ class TenderService:
         judgment = self.similarity.get(
             company_id=company_id, tender_id=tender.id
         )
+        digest_signature = (
+            DigestService(self.session).signature_for(company_id, tender)
+            if self.settings.feedback_enabled
+            else ""
+        )
         payload = (
-            judgment_payload(judgment, self.capability_names(company))
+            judgment_payload(judgment, self.capability_names(company), digest_signature)
             if judgment is not None
             else None
         )
@@ -400,23 +656,54 @@ class TenderService:
         """Classify a single tender for a company (used by the detail route).
 
         A cached similarity answer is applied on top of the rules verdict, so
-        the detail page's fit is the same fit the list showed.
+        the detail page's fit is the same fit the list showed. The same
+        feedback weight and learned-note signature the list uses are applied
+        here too; otherwise a detail page could disagree with the card it was
+        opened from.
         """
 
         from app.discovery.relevance import classify
+        from app.repositories.intelligence import FeedbackRepository
 
         understanding_terms = self.understanding_terms(company)
         brief_terms = self.brief_terms(company)
+        feedback_repo = FeedbackRepository(self.session)
+        if self.settings.feedback_enabled:
+            negative = feedback_repo.negative_work_types(company.id)
+            digest_signature = DigestService(self.session).signature_for(
+                company.id, tender
+            )
+        else:
+            negative = {}
+            digest_signature = ""
+        self.last_digest_signature = digest_signature
         verdict = classify(
             company,
             tender,
+            negative=negative,
             understanding_terms=understanding_terms,
             brief_terms=brief_terms,
         )
         judgment = self.similarity.get(
             company_id=company.id, tender_id=tender.id
         )
-        return adjust_verdict(verdict, judgment, self.capability_names(company))
+        signal = (
+            feedback_repo.get(company.id, tender.id)
+            if self.settings.feedback_enabled
+            else None
+        )
+        human_relevant = bool(
+            signal is not None
+            and signal.verdict == "relevant"
+            and signal.expires_at > utcnow()
+        )
+        return adjust_verdict(
+            verdict,
+            judgment,
+            self.capability_names(company),
+            digest_signature,
+            human_relevant=human_relevant,
+        )
 
     def profile_complete(self, company) -> bool:
         """True when the profile says what work the company does, not only where.
@@ -468,14 +755,21 @@ class TenderService:
         company,
         tender: Tender,
         verdict: str,
+        *,
+        source: str = "save",
     ) -> None:
-        """Remember the human signal behind a save or a "not relevant".
+        """Remember the human signal behind a save, a review or a rejection.
 
         The words stored are the work types the classifier found and the
         profile terms that made this tender match. They are a small negative
         weight on similar work later, never a ban: the matcher still matches
-        the same word on a different tender.
+        the same word on a different tender. With the master switch off nothing
+        is collected, so turning the feature back on cannot silently replay
+        decisions a customer believes are gone.
         """
+
+        if not self.settings.feedback_enabled:
+            return
 
         from app.discovery.relevance import classify
         from app.repositories.intelligence import (
@@ -506,7 +800,45 @@ class TenderService:
             verdict=verdict,
             work_types=work_types,
             matched_terms=matched,
+            source=source,
+            expiry_days=self.settings.feedback_expiry_days,
         )
+        # The note is batched, not rewritten here: this counts the decision and
+        # marks the next local midnight due once the batch is worth writing.
+        # The caller commits both in one transaction, so a rolled-back save
+        # cannot leave a phantom decision in the batch.
+        DigestService(self.session).note_decision(company_id)
+
+    def record_review_feedback(
+        self,
+        *,
+        company_id: uuid.UUID,
+        company,
+        tender: Tender,
+        verdict: str,
+        phrase: str | None = None,
+    ) -> None:
+        """Record a decision a human made on the internal review surface.
+
+        The phrase they named is kept on the decision even when the matcher
+        would not have found it, because the digest quotes the human's wording.
+        """
+
+        self._record_feedback(
+            company_id, company, tender, verdict, source="review"
+        )
+        if not phrase:
+            return
+        from app.repositories.intelligence import FeedbackRepository
+
+        row = FeedbackRepository(self.session).get(company_id, tender.id)
+        if row is None:
+            return
+        terms = [str(item) for item in (row.matched_terms or [])]
+        if phrase not in terms:
+            terms.insert(0, phrase)
+        row.matched_terms = terms
+        self.session.flush()
 
     def save(
         self,
@@ -523,7 +855,7 @@ class TenderService:
                 tender_id=tender.id,
                 values={"saved_at": utcnow(), "dismissed_at": None},
             )
-            self._record_feedback(company_id, company, tender, "relevant")
+            self._record_feedback(company_id, company, tender, "relevant", source="save")
             self.audit.log(
                 company_id=company_id,
                 actor_user_id=actor_user_id,
@@ -645,7 +977,9 @@ class TenderService:
                 tender_id=tender.id,
                 values={"dismissed_at": utcnow(), "saved_at": None},
             )
-            self._record_feedback(company_id, company, tender, "not_relevant")
+            self._record_feedback(
+                company_id, company, tender, "not_relevant", source="not_relevant"
+            )
             self.audit.log(
                 company_id=company_id,
                 actor_user_id=actor_user_id,
@@ -676,7 +1010,7 @@ class TenderService:
                 tender_id=tender.id,
                 values={"bidding_at": utcnow(), "dismissed_at": None},
             )
-            self._record_feedback(company_id, company, tender, "relevant")
+            self._record_feedback(company_id, company, tender, "relevant", source="save")
             self.audit.log(
                 company_id=company_id,
                 actor_user_id=actor_user_id,

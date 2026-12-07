@@ -9,6 +9,12 @@ from app.models.identity import (
     OtpCode,
     User,
 )
+from app.models.intelligence import (
+    AICallEvent,
+    CompanyDigestSchedule,
+    CompanyRelevanceDigest,
+    CompanyRelevanceFeedback,
+)
 from app.models.understanding import (
     CompanyBrief,
     CompanyCapability,
@@ -16,18 +22,21 @@ from app.models.understanding import (
     RequirementExperienceMatch,
     TenderSimilarityJudgment,
 )
-
 __all__ = [
+    "AICallEvent",
     "AuditLog",
     "Base",
     "Company",
     "CompanyBrief",
     "CompanyCapability",
+    "CompanyDigestSchedule",
     "CompanyDocument",
     "CompanyDocumentPage",
     "CompanyDocumentTerm",
     "CompanyDocumentVersion",
     "CompanyExperience",
+    "CompanyRelevanceDigest",
+    "CompanyRelevanceFeedback",
     "OtpCode",
     "RequirementExperienceMatch",
     "TenderSimilarityJudgment",

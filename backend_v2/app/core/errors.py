@@ -29,8 +29,16 @@ class BadRequest(AppError):
 
 
 class ServiceUnavailable(AppError):
-    def __init__(self, detail: str = "A required service is not configured.") -> None:
+    __slots__ = ("retry_after",)
+
+    def __init__(
+        self,
+        detail: str = "A required service is not configured.",
+        *,
+        retry_after: float | None = None,
+    ) -> None:
         super().__init__(503, detail)
+        self.retry_after = retry_after
 
 
 class RateLimited(AppError):

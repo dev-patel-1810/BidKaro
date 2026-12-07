@@ -18,6 +18,7 @@ import { ChangesPage } from "./pages/ChangesPage";
 import { RemindersPage } from "./pages/RemindersPage";
 import { CompanyProfilePage } from "./pages/CompanyProfilePage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { ReviewPage } from "./pages/ReviewPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 
 function HomeRedirect() {
@@ -81,6 +82,9 @@ export default function App() {
         <Route path="reminders" element={<RemindersPage />} />
         <Route path="company" element={<CompanyProfilePage />} />
         <Route path="settings" element={<SettingsPage />} />
+        {/* Internal recall tool. Deliberately not linked from the navigation:
+            the API answers 404 unless FEATURES_REVIEW is on. */}
+        <Route path="review" element={<ReviewPage />} />
       </Route>
 
       <Route path="*" element={<NotFoundPage />} />

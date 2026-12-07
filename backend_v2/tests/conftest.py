@@ -99,6 +99,8 @@ def clean_database(migrated_database):
                 "tender_classifications, company_tender_verdicts, "
                 "company_relevance_feedback, company_capabilities, "
                 "company_experiences, tender_similarity_judgments, "
+                "company_relevance_digests, company_digest_schedule, "
+                "ai_call_events, "
                 "requirement_experience_matches "
                 "CASCADE"
             )

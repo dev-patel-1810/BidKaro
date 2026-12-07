@@ -21,30 +21,24 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.core.settings import Settings, get_settings
 from app.core.time import utcnow
 from app.discovery import classification
-from app.discovery.adjudication import adjudicate
 from app.discovery.relevance import (
     RULES_VERSION,
-    band_score,
     classify,
-    company_profile_dict,
     profile_signature,
     understanding_terms_from_rows,
 )
-from app.discovery.work_text import contains, work_text
 from app.models.corpus import Tender
 from app.models.identity import Company
 from app.models.intelligence import CompanyTenderVerdict
-from app.repositories.identity import AuditRepository
 from app.repositories.intelligence import (
     ClassificationRepository,
     FeedbackRepository,
-    ObservationRepository,
     VerdictRepository,
     stable_hash,
     tender_content_hash,
@@ -62,7 +56,6 @@ class CorpusIntelligenceService:
         self.classifications = ClassificationRepository(session)
         self.verdicts = VerdictRepository(session)
         self.feedback = FeedbackRepository(session)
-        self.observations = ObservationRepository(session)
 
     # -- step 1: company-independent labels -------------------------------
 
@@ -208,162 +201,19 @@ class CorpusIntelligenceService:
         self, provider, *, limit: int = 200, batch_size: int | None = None,
         max_batches: int | None = None,
     ) -> dict[str, int]:
-        """Ask the model about rows the rules did not place at core.
+        """Deprecated alias for :meth:`adjudicate_candidates`.
 
-        The legacy name is kept because the old job path and tests call it. With
-        role tiers, a declared work word can already be tier 3 (strong) while
-        still being only adjacent evidence; an anchored model ``yes`` should be
-        able to lift that row to core, so the pass reads both buckets and skips
-        only rows the rules already put at tier 1 or 2.
+        The old pass wrote a model-sourced verdict that demoted a "no" to the
+        bottom of the visible list, which contradicted the newer rule that a
+        current, unambiguous model "no" hides the row (unless it contradicts a
+        whole core phrase, which parks it for a human). Two AI paths that
+        disagree are a trap, so the name survives for callers and the behaviour
+        is the candidate pass.
         """
 
-        size = batch_size or self.settings.classification_batch_size
-        batches = (
-            max_batches
-            if max_batches is not None
-            else self.settings.classification_max_batches
+        return self.adjudicate_candidates(
+            provider, limit=limit, batch_size=batch_size, max_batches=max_batches
         )
-        if provider is None or not getattr(provider, "configured", False) or batches == 0:
-            return {"judged": 0, "hidden": 0, "batches": 0}
-
-        companies = list(
-            self.session.scalars(
-                select(Company).where(Company.is_active.is_(True))
-            ).all()
-        )
-        judged = 0
-        hidden = 0
-        demoted = 0
-        used = 0
-        understanding = CompanyUnderstandingRepository(self.session)
-        for company in companies:
-            understanding_terms = understanding_terms_from_rows(
-                understanding.confirmed_capabilities(company.id),
-                understanding.confirmed_experiences(company.id),
-            )
-            declared = company_profile_terms(
-                company, understanding_terms=understanding_terms
-            )
-            if not declared:
-                continue
-            rows = list(
-                self.session.scalars(
-                    select(Tender)
-                    .join(
-                        CompanyTenderVerdict,
-                        CompanyTenderVerdict.tender_id == Tender.id,
-                    )
-                    .where(
-                        CompanyTenderVerdict.company_id == company.id,
-                        CompanyTenderVerdict.bucket.in_(("possible", "strong")),
-                        CompanyTenderVerdict.tier >= 3,
-                        CompanyTenderVerdict.source == "rules",
-                    )
-                    .order_by(Tender.created_at.desc())
-                    .limit(limit)
-                ).all()
-            )
-            if not rows:
-                continue
-            verdict_by_id = self.verdicts.get_many(
-                company.id, [row.id for row in rows]
-            )
-            profile_hash = stable_hash(
-                profile_signature(company, understanding_terms=understanding_terms)
-            )
-            feedback_hash = stable_hash(
-                [
-                    (str(item.tender_id), item.verdict)
-                    for item in self.feedback.list_for_company(company.id)
-                ]
-            )
-            for start in range(0, len(rows), size):
-                if used >= batches:
-                    break
-                chunk = rows[start : start + size]
-                items = [
-                    {
-                        "id": str(tender.id),
-                        "title": tender.work_title or "",
-                        "matched": list(
-                            (verdict_by_id.get(tender.id).matched_terms or [])
-                            if verdict_by_id.get(tender.id)
-                            else []
-                        ),
-                    }
-                    for tender in chunk
-                ]
-                answers = adjudicate(
-                    provider, declared=declared, items=items
-                )
-                used += 1
-                for tender in chunk:
-                    answer = answers.get(str(tender.id), {})
-                    relevant = answer.get("relevant", "unknown")
-                    if relevant == "unknown":
-                        # Shown, and left as a rules verdict so a later model
-                        # run, or a better matcher, may look at it again.
-                        continue
-                    verdict = self.verdicts.get(company.id, tender.id)
-                    if verdict is None:
-                        continue
-                    reasons = list(verdict.reasons or [])
-                    matched = list(verdict.matched_terms or [])
-                    if relevant == "yes":
-                        anchor = str(answer.get("anchor") or "").strip()
-                        work = work_text(tender.work_title, tender.work_type)
-                        anchored = bool(anchor) and contains(work, anchor)
-                        if anchored:
-                            tier = 1 if matched else 2
-                            verdict.bucket = "strong"
-                            verdict.tier = tier
-                            verdict.score = band_score(tier, max(1, len(matched)))
-                            reasons.append(
-                                "The model judged this work relevant and quoted "
-                                f'"{anchor}" from the notice, so it moved up the '
-                                "fit ladder."
-                            )
-                        else:
-                            # A model opinion without a verbatim anchor is not
-                            # an understanding match. Keep the rules verdict and
-                            # say why it was not promoted.
-                            reasons.append(
-                                "The model judged this work relevant, but its "
-                                "quoted words are not in the notice; it is not "
-                                "promoted."
-                            )
-                    else:
-                        # A model "no" is the bottom of the visible list, never
-                        # a silent hide: a human can still disagree, and the
-                        # rules that matched are still the rules that matched.
-                        tier = 6
-                        verdict.bucket = "possible"
-                        verdict.tier = tier
-                        verdict.score = band_score(tier, max(1, len(matched)))
-                        reasons.append(
-                            "The model judged this work not relevant, so it is "
-                            "at the bottom of the list; it is still shown."
-                        )
-                        demoted += 1
-                    verdict.source = "model"
-                    verdict.reasons = reasons
-                    verdict.input_hash = verdict_input_hash(
-                        profile_hash=profile_hash,
-                        tender_content_hash=tender_content_hash(tender),
-                        feedback_hash=feedback_hash,
-                        rules_version=RULES_VERSION,
-                    )
-                    verdict.updated_at = utcnow()
-                    judged += 1
-                    if verdict.bucket == "hidden":
-                        hidden += 1
-                self.session.commit()
-        return {
-            "judged": judged,
-            "hidden": hidden,
-            "demoted": demoted,
-            "batches": used,
-        }
 
     # -- step 3b: judge every visible tier ---------------------------------
 
@@ -424,6 +274,11 @@ class CorpusIntelligenceService:
             terms = payload_terms(brief_payload)
             if not any(terms.values()):
                 continue
+            # The per-tender scoped digest signature is computed inside
+            # ``judge_many`` from the decisions the notice actually references;
+            # passing ``None`` asks for that scoping rather than one global
+            # signature that would re-open every answer on one decision.
+            digest_signature = None if self.settings.feedback_enabled else ""
             rows = list(
                 self.session.scalars(
                     select(Tender)
@@ -433,9 +288,23 @@ class CorpusIntelligenceService:
                     )
                     .where(
                         CompanyTenderVerdict.company_id == company.id,
+                        # Pile A: the rows the gate shows but is not sure about.
+                        # A tier-1/2 row is a whole core phrase, so asking would
+                        # spend tokens to agree; a rules-hidden (tier 7) row is
+                        # Pile B and is judged only when a human asks.
+                        CompanyTenderVerdict.bucket.in_(("possible", "strong")),
+                        CompanyTenderVerdict.tier >= 3,
+                        CompanyTenderVerdict.tier <= 6,
                         Tender.deleted_at.is_(None),
                         Tender.merged_into_tender_id.is_(None),
                         Tender.cycle_state == "active",
+                        # Only an open notice can be visible, so only an open
+                        # notice is worth a token. A closed row is hidden by the
+                        # deadline filter whatever the answer would be.
+                        or_(
+                            Tender.closing_at.is_(None),
+                            Tender.closing_at > utcnow(),
+                        ),
                     )
                     .order_by(Tender.created_at.desc())
                     .limit(min(max(int(limit), 1), ceiling))
@@ -447,16 +316,26 @@ class CorpusIntelligenceService:
                 if used >= batches:
                     break
                 chunk = rows[start : start + size]
+                run_metrics: dict[str, Any] = {}
                 try:
                     result = service.judge_many(
-                        company=company, tenders=chunk, force=False
+                        company=company,
+                        tenders=chunk,
+                        force=False,
+                        digest_signature=digest_signature,
+                        metrics=run_metrics,
                     )
                 except Exception:
                     # One company's missing key or malformed profile must not
                     # stop the other companies. The job result says what ran.
                     continue
                 used += 1
-                for judgment in result.values():
+                fresh = set(run_metrics.get("judged_ids") or [])
+                for tender_id, judgment in result.items():
+                    if str(tender_id) not in fresh:
+                        # A cached answer is still a result, but it is not work
+                        # this run did, so the metrics must not claim it.
+                        continue
                     judged += 1
                     answer = str(judgment.get("answer") or "")
                     if answer == "yes":

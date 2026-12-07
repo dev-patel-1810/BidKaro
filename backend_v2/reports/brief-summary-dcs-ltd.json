@@ -1,0 +1,20 @@
+{
+  "company": {
+    "id": "3e21c8ea-5066-4d13-90d5-258c6f0e2540",
+    "name": "DCS ltd"
+  },
+  "dry_run": false,
+  "previous_version": 4,
+  "previous_source_kind": "generated",
+  "version": 5,
+  "counts": {
+    "core": 68,
+    "adjacent": 3,
+    "support": 14,
+    "generic": 9
+  },
+  "summary": "This note describes the company's own work brief: the text discovery compares a notice against before it decides whether the notice is worth showing. It is deliberately separate from eligibility. A word here can rank a notice, but it can never pass a mandatory criterion. The brief holds 68 core kinds of work, 3 adjacent services, 14 support terms and 9 recall words, together with 11 projects and 0 certifications.\n\nThe core work is \"application design\", \"application development\", \"bibliographic conversion\", \"bulk document printing\", \"certificate generation\", \"court digitisation\", \"custom software engineering\", \"data conversion and entry\", \"data processing\", \"data transcription\", \"deployment support\", \"digital archive solutions\", and 56 more. A core term is the strongest evidence the matcher has: it came from a capability a human confirmed or from the work family of a delivered project, so a notice that repeats one of these phrases can rank at the top of the list. A core term counts once however often the notice repeats it, and two spellings or two word orders of the same phrase count once, not twice.\n\nAdjacent work is \"document scanning\", \"examination\", \"image processing\". These are services or sectors the company declared but has not confirmed from a document, so they rank below core work and never above it. Delivery language is \"data entry services\", \"document generation\", \"document management system integration\", \"document management systems\", \"document retrieval\", \"provide implementation support\", \"report generation\", \"revision control\", \"support\", \"system integration\", \"system integration services\", \"technical support\", and 2 more: it describes how the work is done, which is why a notice that only shares a support word stays low in the list until a human or the comparison judges it. Recall words are \"app\", \"bulk data entry\", \"digitalization\", \"digitization\", \"scanning\", \"technical\", \"technology\", \"web pages\", \"webpage\"; they widen the search and are never enough, on their own, to rank a notice as the company's work.\n\nThe projects behind the core work are \"Darbhanga District Court digitization\" (Organize digital records), \"Data entry and digitization services empanelment\" (data processing), \"Digitisation empanelment\" (document digitization), \"Election Commission of India project\" (court digitisation), \"High Court of Bombay digitization\" (Document Management System Integration), \"High Court of Bombay, Mumbai judicial digitisation\" (court digitisation), \"High Court of Uttarakhand, Nainital digitisation\" (court digitisation), \"Jammu & Kashmir and Ladakh District and Taluka Courts digitisation\" (court digitisation). A project is the strongest fit evidence in the brief because it names work the company actually delivered. Certifications are none yet. They are kept for eligibility evidence and never make a notice the company's kind of work, so a certified supplier is not shown a tender merely because it holds the certificate.\n\nWhen the brief records a page, a printed label and a verbatim line for a term, that term came from a company document and a reader can trace it back to the page. Otherwise the term was declared in the profile. An edit is saved as a new version, so an older judgment still names the words it used. A phrase typed into a stronger section is downgraded when it is really delivery or recall language, and a bare process word such as \"processing\" or \"scanning\" is refused, because on its own it would match almost every notice.",
+  "summary_chars": 3500,
+  "summary_paragraphs": 5,
+  "role_list_shaped": false
+}

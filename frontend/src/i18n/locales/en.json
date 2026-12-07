@@ -382,7 +382,8 @@
       "save": "Save as new version",
       "tabs": {
         "edit": "Edit",
-        "versions": "Versions"
+        "versions": "Versions",
+        "learned": "What the AI learned"
       },
       "sources": {
         "human": "Edited by you",
@@ -399,6 +400,32 @@
         "generic": "Generic recall terms",
         "genericHint": "Technology words that help find notices but never decide the ranking."
       }
+    },
+    "digest": {
+      "title": "What the AI learned",
+      "subtitle": "A note written from your own relevance decisions, never edited by hand. The comparison reads it before it looks at a new notice.",
+      "loading": "Loading the learned note.",
+      "empty": "No note yet. Save a notice, set one aside, or review a rejected notice, then generate the note.",
+      "noDecisions": "No relevance decision has been recorded yet, so the note can only say that.",
+      "generate": "Write the note from my decisions",
+      "regenerate": "Regenerate note",
+      "generated": "A new note was written from your decisions.",
+      "failed": "The note could not be written.",
+      "version": "Note version {{version}}",
+      "generatedAt": "Written {{date}}",
+      "reopened": "{{count}} AI answer(s) will be checked again against the new note.",
+      "reopenedOne": "1 AI answer will be checked again against the new note.",
+      "pendingNew": "{{count}} decision(s) are not in the note yet.",
+      "pendingExpired": "{{count}} decision(s) in the note have stopped counting.",
+      "expiry": "A decision counts for {{days}} days after you last affirm it. Saving the same kind of work again resets the clock.",
+      "disabled": "Relevance feedback is switched off for this workspace, so no decision is used or collected.",
+      "decisions": "Decisions behind the note",
+      "kept": "Kept",
+      "setAside": "Set aside",
+      "phrase": "Matched on {{phrase}}",
+      "decided": "Decided {{date}}",
+      "emptyDecisions": "No decision is currently counting.",
+      "note": "The note never overrides eligibility and never bans a word. It is context for the comparison, and a decision stops counting when it expires."
     },
     "columns": {
       "document": "Document",
@@ -1117,6 +1144,29 @@
       "possible": "Possible match",
       "hidden": "Filtered out"
     },
+    "ai": {
+      "pending": "Possible - AI check pending",
+      "unsure": "AI could not tell - your call",
+      "parked": "AI disagreed - needs your review",
+      "hidden": "Hidden by the AI",
+      "pendingCount": "{{count}} waiting for an AI check",
+      "unsureCount": "{{count}} AI could not tell",
+      "hiddenCount": "{{count}} hidden by the AI",
+      "parkedCount": "{{count}} need your review",
+      "summary": "AI checks",
+      "reviewRunning": "AI review is running - {{count}} left",
+      "reviewChecking": "AI review is running",
+      "reviewPaused": "AI review paused - {{count}} left, next check {{time}}",
+      "reviewPausedSoon": "at the next scheduled check",
+      "budget": "{{hour}} AI checks left this hour, {{day}} today",
+      "budgetPaused": "Paused: {{reason}}. Resumes {{time}}.",
+      "budgetReason": {
+        "company_hourly": "this company's hourly allowance is spent",
+        "company_daily": "this company's daily allowance is spent",
+        "global_hourly": "the shared hourly allowance is spent",
+        "global_daily": "the shared daily allowance is spent"
+      }
+    },
     "similarity": {
       "title": "Work comparison",
       "sameWork": "Your kind of work",
@@ -1246,5 +1296,83 @@
     "dismissedLabel": "Dismissed",
     "open": "Open",
     "note": "Reminders are generated from stored deadlines and tasks, not from a background scheduler. Email delivery needs SMTP and the cron-able reminder job."
+  },
+  "review": {
+    "title": "Recall review",
+    "subtitle": "Internal tool: look at what the matcher rejected and correct it. Every decision made here is kept as the company's relevance feedback.",
+    "disabledTitle": "Review is not available",
+    "disabledBody": "This internal surface is switched off in this build. It is a development tool, not a customer page.",
+    "loading": "Checking the review surface.",
+    "tabs": {
+      "rejected_rules": "Rejected by rules",
+      "rejected_ai": "Rejected by AI",
+      "pending": "Waiting for a check",
+      "audit": "Whole-corpus audit"
+    },
+    "tabHints": {
+      "rejected_rules": "The notice mentions one of your words and the gate still said no. A real false negative looks like this.",
+      "rejected_ai": "The rules showed the notice and the comparison read a different line of work.",
+      "pending": "Visible, but waiting for the comparison, unsure, or parked because it contradicted a core phrase."
+    },
+    "counts": "{{hidden}} rejected by rules · {{ai}} rejected by AI · {{pending}} waiting",
+    "empty": "Nothing in this tab.",
+    "emptyPage": "No notice in this tab.",
+    "loadMore": "Load more",
+    "matched": "Matched: {{terms}}",
+    "tier": "Tier {{tier}}",
+    "rulesTier": "Rules put it at tier {{tier}}",
+    "aiState": "AI: {{state}}",
+    "aiStates": {
+      "not_needed": "Not needed",
+      "pending": "Pending",
+      "kept": "Kept",
+      "hidden": "Hidden",
+      "parked": "Parked for review"
+    },
+    "relevant": "Relevant because…",
+    "relevantTitle": "Name the missing phrase",
+    "relevantHint": "The phrase must appear in this notice's work description. It is added to your brief as declared work.",
+    "phraseLabel": "The phrase the notice uses",
+    "phrasePlaceholder": "e.g. supply of uniforms",
+    "confirmRelevant": "Add phrase and keep notice",
+    "notRelevant": "Not relevant",
+    "notRelevantTitle": "Confirm this rejection",
+    "notRelevantHint": "The notice is dismissed and the decision is recorded. The wording is a small weight, never a ban.",
+    "rejectPhraseLabel": "The wording you are rejecting (optional)",
+    "rejectPhrasePlaceholder": "e.g. AMC for lifts",
+    "confirmNotRelevant": "Record rejection",
+    "markedRelevant": "The phrase was added and the notice is kept.",
+    "markedNotRelevant": "The rejection was recorded.",
+    "failed": "That action could not be completed.",
+    "close": "Close",
+    "audit": {
+      "title": "Whole-corpus audit",
+      "description": "Classify every open tender against the stored brief and show what each layer removes. Nothing is judged or written.",
+      "run": "Run the audit",
+      "running": "Classifying the corpus…",
+      "failed": "The audit could not run.",
+      "funnelTitle": "Funnel",
+      "corpus": "Corpus",
+      "open": "Open notices",
+      "prefilter": "Kept by the prefilter",
+      "gate": "Visible after the gate",
+      "afterAi": "Visible after the AI",
+      "tiersTitle": "Rules tiers",
+      "statesTitle": "AI states",
+      "proofTitle": "Invariants",
+      "prefilterProof": "No tender was dropped by the prefilter that the gate would have kept.",
+      "aiProof": "No hidden notice was hidden while the AI said yes.",
+      "ok": "Holds",
+      "broken": "Broken",
+      "tier": "Tier {{tier}}",
+      "state": "{{state}}",
+      "cacheTitle": "Verdict cache",
+      "cacheValid": "{{valid}} valid of {{rows}} stored",
+      "briefTitle": "Brief read by the audit",
+      "briefMeta": "Version {{version}} · {{core}} core · {{adjacent}} adjacent · {{support}} support · {{generic}} generic",
+      "briefDerived": "Derived (not stored)",
+      "note": "This runs over the whole corpus, so it takes as long as classifying every open notice. It is a development proof, not a customer report."
+    },
+    "note": "This page has no navigation link on purpose. It exists to prove recall, and it is removed from a shipped build."
   }
 }

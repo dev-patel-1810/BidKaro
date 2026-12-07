@@ -3,13 +3,17 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from datetime import datetime, timedelta
 from typing import Any, Iterable
 
-from sqlalchemy import select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
+from app.core.settings import get_settings
 from app.core.time import utcnow
 from app.models.intelligence import (
+    CompanyDigestSchedule,
+    CompanyRelevanceDigest,
     CompanyRelevanceFeedback,
     CompanyTenderVerdict,
     TenderClassification,
@@ -221,15 +225,36 @@ class FeedbackRepository:
         verdict: str,
         work_types: list[str] | None = None,
         matched_terms: list[str] | None = None,
+        source: str = "save",
+        expiry_days: int | None = None,
+        now: datetime | None = None,
     ) -> CompanyRelevanceFeedback:
+        """Record or re-affirm one decision.
+
+        Re-affirming the same decision resets its expiry clock instead of
+        creating a second signal: two saves of the same notice are one
+        preference, not twice the evidence.
+        """
+
+        moment = now or utcnow()
+        days = (
+            expiry_days
+            if expiry_days is not None
+            else get_settings().feedback_expiry_days
+        )
         row = self.get(company_id, tender_id)
-        if row is None:
+        created = row is None
+        if created:
             row = CompanyRelevanceFeedback(company_id=company_id, tender_id=tender_id)
             self.session.add(row)
         row.verdict = verdict
         row.work_types = work_types or []
         row.matched_terms = matched_terms or []
-        row.created_at = utcnow()
+        row.source = source
+        row.last_affirmed_at = moment
+        row.expires_at = moment + timedelta(days=max(int(days), 1))
+        if created:
+            row.created_at = moment
         self.session.flush()
         return row
 
@@ -247,7 +272,11 @@ class FeedbackRepository:
             self.session.flush()
 
     def negative_work_types(
-        self, company_id: uuid.UUID, *, limit: int | None = None
+        self,
+        company_id: uuid.UUID,
+        *,
+        limit: int | None = None,
+        now: datetime | None = None,
     ) -> dict[str, int]:
         """How often the company rejected each kind of work.
 
@@ -255,16 +284,20 @@ class FeedbackRepository:
         tender match are counted, because before a tender is classified the
         matched terms are the only description of its work. Used as a small
         negative weight, never as a ban: a word that once appeared in a
-        rejected tender must still be able to match a different tender. Every
-        rejection counts; there is no sample ceiling, because a term rejected
-        after the cap would otherwise silently stop demoting.
+        rejected tender must still be able to match a different tender. Only a
+        current decision counts: one that has not been re-affirmed inside the
+        rolling window is not evidence about the company any more. Every
+        current rejection counts; there is no sample ceiling, because a term
+        rejected after the cap would otherwise silently stop demoting.
         """
 
+        moment = now or utcnow()
         statement = (
             select(CompanyRelevanceFeedback)
             .where(
                 CompanyRelevanceFeedback.company_id == company_id,
                 CompanyRelevanceFeedback.verdict == "not_relevant",
+                CompanyRelevanceFeedback.expires_at > moment,
             )
             .order_by(CompanyRelevanceFeedback.created_at.desc())
         )
@@ -285,16 +318,154 @@ class FeedbackRepository:
         *,
         verdict: str | None = None,
         limit: int | None = None,
+        active_only: bool = False,
+        now: datetime | None = None,
     ) -> list[CompanyRelevanceFeedback]:
         statement = select(CompanyRelevanceFeedback).where(
             CompanyRelevanceFeedback.company_id == company_id
         )
         if verdict:
             statement = statement.where(CompanyRelevanceFeedback.verdict == verdict)
+        if active_only:
+            statement = statement.where(
+                CompanyRelevanceFeedback.expires_at > (now or utcnow())
+            )
         statement = statement.order_by(CompanyRelevanceFeedback.created_at.desc())
         if limit is not None:
             statement = statement.limit(limit)
         return list(self.session.scalars(statement).all())
+
+    def purge_expired(
+        self, company_id: uuid.UUID, *, now: datetime | None = None
+    ) -> int:
+        """Delete the decisions that have already stopped counting.
+
+        A purge is a human's choice, never a background surprise: the read path
+        already ignores an expired row, so deleting it changes no answer.
+        """
+
+        result = self.session.execute(
+            delete(CompanyRelevanceFeedback).where(
+                CompanyRelevanceFeedback.company_id == company_id,
+                CompanyRelevanceFeedback.expires_at <= (now or utcnow()),
+            )
+        )
+        self.session.flush()
+        return int(result.rowcount or 0)
+
+
+class DigestScheduleRepository:
+    """The durable "when is this company's note due" row."""
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def get(self, company_id: uuid.UUID) -> CompanyDigestSchedule | None:
+        return self.session.get(CompanyDigestSchedule, company_id)
+
+    def get_or_create(self, company_id: uuid.UUID) -> CompanyDigestSchedule:
+        row = self.get(company_id)
+        if row is None:
+            row = CompanyDigestSchedule(company_id=company_id, pending=0)
+            self.session.add(row)
+            self.session.flush()
+        return row
+
+    def due(self, *, now: datetime, limit: int = 50) -> list[CompanyDigestSchedule]:
+        return list(
+            self.session.scalars(
+                select(CompanyDigestSchedule)
+                .where(
+                    CompanyDigestSchedule.due_at.is_not(None),
+                    CompanyDigestSchedule.due_at <= now,
+                )
+                .order_by(CompanyDigestSchedule.due_at)
+                .limit(max(int(limit), 1))
+            )
+        )
+
+    def clear(self, company_id: uuid.UUID) -> None:
+        row = self.get(company_id)
+        if row is None:
+            return
+        row.pending = 0
+        row.due_at = None
+        row.updated_at = utcnow()
+
+
+class DigestRepository:
+    """Versioned prose notes generated from a company's decisions."""
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def current(self, company_id: uuid.UUID) -> CompanyRelevanceDigest | None:
+        return self.session.scalar(
+            select(CompanyRelevanceDigest).where(
+                CompanyRelevanceDigest.company_id == company_id,
+                CompanyRelevanceDigest.is_current.is_(True),
+            )
+        )
+
+    def get(
+        self, *, company_id: uuid.UUID, digest_id: uuid.UUID
+    ) -> CompanyRelevanceDigest | None:
+        return self.session.scalar(
+            select(CompanyRelevanceDigest).where(
+                CompanyRelevanceDigest.id == digest_id,
+                CompanyRelevanceDigest.company_id == company_id,
+            )
+        )
+
+    def versions(
+        self, company_id: uuid.UUID, *, limit: int = 50
+    ) -> list[CompanyRelevanceDigest]:
+        return list(
+            self.session.scalars(
+                select(CompanyRelevanceDigest)
+                .where(CompanyRelevanceDigest.company_id == company_id)
+                .order_by(CompanyRelevanceDigest.version.desc())
+                .limit(limit)
+            )
+        )
+
+    def next_version(self, company_id: uuid.UUID) -> int:
+        latest = self.session.scalar(
+            select(func.max(CompanyRelevanceDigest.version)).where(
+                CompanyRelevanceDigest.company_id == company_id
+            )
+        )
+        return int(latest or 0) + 1
+
+    def create(
+        self,
+        *,
+        company_id: uuid.UUID,
+        payload: dict[str, Any],
+        prompt_version: str,
+        created_by: uuid.UUID | None = None,
+    ) -> CompanyRelevanceDigest:
+        version = self.next_version(company_id)
+        self.session.execute(
+            update(CompanyRelevanceDigest)
+            .where(
+                CompanyRelevanceDigest.company_id == company_id,
+                CompanyRelevanceDigest.is_current.is_(True),
+            )
+            .values(is_current=False, updated_at=utcnow())
+        )
+        row = CompanyRelevanceDigest(
+            company_id=company_id,
+            version=version,
+            is_current=True,
+            source_kind="generated",
+            payload=payload,
+            prompt_version=prompt_version,
+            created_by=created_by,
+        )
+        self.session.add(row)
+        self.session.flush()
+        return row
 
 
 def verdict_input_hash(

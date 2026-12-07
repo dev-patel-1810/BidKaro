@@ -1,0 +1,152 @@
+{
+  "company": {
+    "id": "3e21c8ea-5066-4d13-90d5-258c6f0e2540",
+    "name": "DCS ltd"
+  },
+  "dry_run": false,
+  "digest_version": "2026-12-02.1",
+  "similarity_version": "2026-12-02.1",
+  "version": 1,
+  "previous_version": null,
+  "previous_signature": "",
+  "signature": "90e687cbe409b431f3523e732e07b10b5d9e5f6b27ec58d325bdaa9b14c650a4",
+  "reopened": 296,
+  "decisions": [
+    {
+      "tender_id": "069d2e7d-8736-4af7-b673-838b1492439d",
+      "title": "Comprehensive Document Management for the Physical Records of AAICLAS, Chennai Airport",
+      "verdict": "relevant",
+      "phrase": "comprehensive, document, management, physical, records, aaiclas",
+      "matched_terms": [],
+      "work_types": [
+        "comprehensive",
+        "document",
+        "management",
+        "physical",
+        "records",
+        "aaiclas"
+      ],
+      "source": "save",
+      "decided_at": "2026-12-02T21:10:43.176361+05:30",
+      "expires_at": "2027-06-02T21:10:43.176361+05:30"
+    },
+    {
+      "tender_id": "d6c2a325-a963-44ce-a7d2-b3e40309758c",
+      "title": "RFP for Data Processing and Other IT Infrastructure",
+      "verdict": "relevant",
+      "phrase": "data, processing",
+      "matched_terms": [
+        "data",
+        "processing"
+      ],
+      "work_types": [
+        "rfp",
+        "data",
+        "processing",
+        "infrastructure"
+      ],
+      "source": "save",
+      "decided_at": "2026-11-19T22:14:41.898931+05:30",
+      "expires_at": "2027-05-20T22:14:41.898931+05:30"
+    },
+    {
+      "tender_id": "f2deefe8-9114-4813-afb1-240c8765f0b6",
+      "title": "Digitization of single line Electrical drawings",
+      "verdict": "relevant",
+      "phrase": "digitization",
+      "matched_terms": [
+        "digitization"
+      ],
+      "work_types": [],
+      "source": "save",
+      "decided_at": "2026-11-19T17:57:35.755540+05:30",
+      "expires_at": "2027-05-20T17:57:35.755540+05:30"
+    },
+    {
+      "tender_id": "c3ff5d5b-ae81-4bc9-89e2-df62fd39043b",
+      "title": "Supply and Installation of High End Operating Microscope (Laser Scanning Confocal Microscope capable of long term live cell imaging)",
+      "verdict": "not_relevant",
+      "phrase": "scanning",
+      "matched_terms": [
+        "scanning"
+      ],
+      "work_types": [],
+      "source": "save",
+      "decided_at": "2026-11-17T22:23:51.985763+05:30",
+      "expires_at": "2027-05-18T22:23:51.985763+05:30"
+    },
+    {
+      "tender_id": "fe2d1544-ad1d-4ae1-8128-0a6e11aae9cd",
+      "title": "NICSI/Website and Mobile App Development/2026/11",
+      "verdict": "relevant",
+      "phrase": "app, development",
+      "matched_terms": [
+        "app",
+        "development"
+      ],
+      "work_types": [],
+      "source": "save",
+      "decided_at": "2026-11-17T15:00:34.463077+05:30",
+      "expires_at": "2027-05-18T15:00:34.463077+05:30"
+    },
+    {
+      "tender_id": "feef979a-e8bd-4eea-a3f8-10beddaf7947",
+      "title": "Project Management Consultancy Services for Construction of New Integrated Terminal Building and Allied Works including Extension of Apron at Srinagar Airport (2nd call)",
+      "verdict": "not_relevant",
+      "phrase": "service",
+      "matched_terms": [
+        "service"
+      ],
+      "work_types": [],
+      "source": "save",
+      "decided_at": "2026-11-17T10:14:18.195050+05:30",
+      "expires_at": "2027-05-18T10:14:18.195050+05:30"
+    },
+    {
+      "tender_id": "55e3ec12-f463-4c92-b464-0eac9760b5e0",
+      "title": "Construction of service road along Ashram to Badarpur Elevated Highway Section of Delhi Agra Section of NH 44 from Km. 8.600 to Km. 16.100 in the State of Delhi",
+      "verdict": "not_relevant",
+      "phrase": "service",
+      "matched_terms": [
+        "service"
+      ],
+      "work_types": [],
+      "source": "save",
+      "decided_at": "2026-11-17T10:07:47.528160+05:30",
+      "expires_at": "2027-05-18T10:07:47.528160+05:30"
+    },
+    {
+      "tender_id": "93b06e15-b3cf-4af0-9f39-d98795618c2d",
+      "title": "Selection of a Backend Vendor for Construction and Renovation of Classrooms, Establishment of Smart Classrooms, Installation of Solar-Powered Water Filtration Systems, and Development of Ponds with Associated Infrastructure in Hooghly District, WB",
+      "verdict": "not_relevant",
+      "phrase": "development",
+      "matched_terms": [
+        "development"
+      ],
+      "work_types": [],
+      "source": "save",
+      "decided_at": "2026-11-17T10:07:38.283745+05:30",
+      "expires_at": "2027-05-18T10:07:38.283745+05:30"
+    },
+    {
+      "tender_id": "abb595f0-2ed5-4795-a431-31a07ca11130",
+      "title": "Providing Comprehensive Technical and Operational Support (Post-Examination Activities) for One of the Government Organization in U.P.",
+      "verdict": "relevant",
+      "phrase": "examination",
+      "matched_terms": [
+        "examination"
+      ],
+      "work_types": [],
+      "source": "save",
+      "decided_at": "2026-11-16T21:38:05.744156+05:30",
+      "expires_at": "2027-05-17T21:38:05.744156+05:30"
+    }
+  ],
+  "pending": {
+    "new": 0,
+    "expired": 0
+  },
+  "feedback_enabled": true,
+  "expiry_days": 182,
+  "text": "Updated 3 December 2026. This note is written from 9 relevance decisions recorded for DCS ltd: 5 kept and 4 set aside. It is what the comparison reads before it looks at a new notice, and every sentence below cites the notice and the wording the decision was about.\n\nYou kept \"Comprehensive Document Management for the Physical Records of AAICLAS, Chennai Airport\" (2 December 2026). The notice matched your brief on comprehensive, document, management, physical, records, aaiclas, and you decided that kind of work belongs in your list. The comparison may treat a notice that repeats that wording as a real candidate.\n\nYou kept \"RFP for Data Processing and Other IT Infrastructure\" (19 November 2026). The notice matched your brief on data, processing, and you decided that kind of work belongs in your list. The comparison may treat a notice that repeats that wording as a real candidate.\n\nYou kept \"Digitization of single line Electrical drawings\" (19 November 2026). The notice matched your brief on digitization, and you decided that kind of work belongs in your list. The comparison may treat a notice that repeats that wording as a real candidate.\n\nYou set \"Supply and Installation of High End Operating Microscope (Laser Scanning Confocal Microscope capable of long term live cell imaging)\" aside (17 November 2026). Its wording on scanning looked like your brief, but you decided the notice is a different kind of work. Similar wording is now a weak signal that lowers a notice; it never bans the words themselves.\n\nYou kept \"NICSI/Website and Mobile App Development/2026/11\" (17 November 2026). The notice matched your brief on app, development, and you decided that kind of work belongs in your list. The comparison may treat a notice that repeats that wording as a real candidate.\n\nYou set \"Project Management Consultancy Services for Construction of New Integrated Terminal Building and Allied Works including Extension of Apron at Srinagar Airport (2nd call)\" aside (17 November 2026). Its wording on service looked like your brief, but you decided the notice is a different kind of work. Similar wording is now a weak signal that lowers a notice; it never bans the words themselves.\n\nYou set \"Construction of service road along Ashram to Badarpur Elevated Highway Section of Delhi Agra Section of NH 44 from Km. 8.600 to Km. 16.100 in the State of Delhi\" aside (17 November 2026). Its wording on service looked like your brief, but you decided the notice is a different kind of work. Similar wording is now a weak signal that lowers a notice; it never bans the words themselves.\n\nYou set \"Selection of a Backend Vendor for Construction and Renovation of Classrooms, Establishment of Smart Classrooms, Installation of Solar-Powered Water Filtration Systems, and Development of Ponds with Associated Infrastructure in Hooghly District, WB\" aside (17 November 2026). Its wording on development looked like your brief, but you decided the notice is a different kind of work. Similar wording is now a weak signal that lowers a notice; it never bans the words themselves.\n\nYou kept \"Providing Comprehensive Technical and Operational Support (Post-Examination Activities) for One of the Government Organization in U.P.\" (16 November 2026). The notice matched your brief on examination, and you decided that kind of work belongs in your list. The comparison may treat a notice that repeats that wording as a real candidate.\n\nRead together, the decisions repeat these phrases: 'development' (2 times), 'service' (2 times), 'app' (1 time), 'data' (1 time), 'digitization' (1 time), 'examination' (1 time). A phrase that keeps appearing is the strongest thing this note can say, but it still never overrides a failed eligibility criterion.\n\nA decision stops counting 182 days after the last time it is affirmed. Saving or setting aside the same kind of work again resets that clock. The note is regenerated from the decisions, never edited by hand, so a reader can always trace a sentence back to a notice."
+}

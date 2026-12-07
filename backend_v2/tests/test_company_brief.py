@@ -194,3 +194,50 @@ def test_an_edit_without_a_role_uses_its_section(client, fake_email):
     terms = saved.json()["terms"]
     assert "document scanning" in terms["core"]
     assert "examination processing" in terms["adjacent"]
+
+
+def test_the_generated_summary_is_real_prose_not_a_role_list():
+    """The company-facing note must explain the brief, not dump its fields.
+
+    The old summary was one line per role ("Core work: a, b. Adjacent ..."),
+    which read like a form and said nothing about how the words are used. The
+    replacement is prose, it names only terms the payload contains, and it is
+    long enough to be worth reading.
+    """
+
+    from app.services.company_brief import _write_summary
+
+    payload = {
+        "core_terms": [
+            {"term": f"confirmed work {index}", "role": "core"} for index in range(1, 16)
+        ],
+        "adjacent_terms": [{"term": "web solutions", "role": "adjacent"}],
+        "support_terms": [{"term": "technical support", "role": "support"}],
+        "generic_terms": [{"term": "technology", "role": "generic"}],
+        "projects": [
+            {"title": "Court record digitisation", "work_family": "digitisation"}
+        ],
+        "certifications": [{"title": "ISO 9001"}],
+    }
+
+    text = _write_summary(payload)
+
+    assert len(text) > 1000
+    assert text.startswith("This note describes the company's own work brief")
+    assert "Core work:" not in text
+    assert "confirmed work 1" in text
+    assert "and 3 more" in text
+    assert "Court record digitisation" in text
+    assert "ISO 9001" in text
+    # It explains the rules rather than only listing them.
+    assert "never make a notice the company's kind of work" in text
+
+
+def test_a_summary_with_no_terms_is_still_honest():
+    from app.services.company_brief import _write_summary
+
+    text = _write_summary({})
+
+    assert "none yet" in text
+    assert "0 core kinds of work" in text
+    assert len(text) > 300

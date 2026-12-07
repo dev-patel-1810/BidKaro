@@ -42,6 +42,55 @@ def discovery_status(
     return DiscoveryStatusOut.model_validate(body)
 
 
+@router.get("/review")
+def discovery_review_status(
+    context: AuthContext = Depends(get_auth_context),
+    session: Session = Depends(get_db),
+) -> dict:
+    """The automatic AI review's own state, cheap enough to poll.
+
+    The page uses this for the global "AI review running" indicator and for
+    the queue counts. It reads one key/value row and two job lookups; it does
+    not run the gate or touch a model.
+    """
+
+    from app.repositories.work import AppStateRepository
+    from app.services.ai_budget import AIBudgetService
+    from app.services.company_digest import DigestService
+    from app.services.jobs import JobService
+    from app.services.similarity_drain import PROGRESS_KEY
+
+    settings = get_settings()
+    service = JobService(session, settings)
+    payload = AppStateRepository(session).get(PROGRESS_KEY) or {}
+    progress = dict(payload.get(str(context.company.id)) or {})
+    running = service.jobs.has_active(
+        "drain_similarity"
+    ) or service.jobs.has_active("judge_tender_similarity")
+    budget = AIBudgetService(session, settings=settings).status(context.company.id)
+    digest = DigestService(session)
+    return {
+        "enabled": settings.similarity_drain_enabled,
+        "running": running,
+        "state": progress.get("state") or "unknown",
+        "total": int(progress.get("total") or 0),
+        "judged": int(progress.get("judged") or 0),
+        "remaining": int(progress.get("remaining") or 0),
+        "counts": progress.get("counts") or {},
+        "updated_at": progress.get("updated_at"),
+        "next_at": (
+            service.similarity_drain_next_at().isoformat()
+            if service.similarity_drain_next_at() is not None
+            else None
+        ),
+        # The page says why the queue is waiting, not only that it is. The
+        # budget is the allowance this company can still spend; the digest
+        # schedule says when the queue's next note will be written.
+        "budget": budget,
+        "digest": digest.schedule_out(context.company.id),
+    }
+
+
 @router.get("/sources", response_model=DiscoverySourceListOut)
 def discovery_sources(
     limit: int = Query(default=100, ge=1, le=500),

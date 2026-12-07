@@ -1,0 +1,18 @@
+company: DCS ltd (3e21c8ea-5066-4d13-90d5-258c6f0e2540)
+corpus: 3,281 tenders
+open rules-visible rows at measurement time: 220 (the AI drain had hidden 211)
+runs: 20 (after 3 warm-up calls)
+p50: 410.0 ms
+p95: 926.0 ms
+max: 1012.1 ms
+SQL statements: 120 over 20 runs = 6 per list call
+
+Baseline before the read-path fix (Dec 5, 63 visible rows):
+p50 19,285.5 ms / p95 21,318.4 ms / max 21,710.5 ms, 120 SQL statements over 20 runs.
+
+What changed:
+- migration 0014_search_prefilter: one GIN full-text index over the normalized work text.
+- the read path asks to_tsquery for the profile words instead of OR-ing hundreds of ILIKEs.
+- work-text matching is prepared once per notice (folded token set), not once per term.
+- company_terms is cached by profile content.
+- fold/singular/token helpers are cached; term patterns are no longer recompiled per call.

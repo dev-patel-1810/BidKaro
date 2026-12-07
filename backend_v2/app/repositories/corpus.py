@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.time import utcnow
@@ -48,6 +49,98 @@ def like_pattern(value: str) -> str:
 
     escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     return f"%{escaped}%"
+
+
+#: Join words the gate never requires: a term is matched by its own words, and
+#: these are the words :func:`app.discovery.work_text.term_tokens` drops. They
+#: stay out of the prefilter query only to keep it small.
+_QUERY_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "as",
+        "at",
+        "by",
+        "for",
+        "in",
+        "of",
+        "on",
+        "or",
+        "the",
+        "to",
+        "with",
+    }
+)
+
+
+def _pattern_tokens(patterns: list[str]) -> list[str]:
+    """The distinct words a set of ``%fragment%`` patterns can require.
+
+    The SQL prefilter used to OR every fragment as its own ILIKE, which for a
+    normal profile meant more than a thousand conditions and seconds of scan
+    time. The gate only ever matches on a word, so the whole set becomes one
+    full-text query: a tender is a candidate when its work text contains any
+    of these words. Folding is included because the gate compares folded
+    spellings, and the prefilter must stay a superset of it.
+    """
+
+    # Imported here, not at module scope: the repository layer does not
+    # otherwise depend on discovery, but the prefilter has to fold a word the
+    # same way the gate does or it could drop a row the gate would keep.
+    from app.discovery.work_text import fold_token
+
+    tokens: list[str] = []
+    seen: set[str] = set()
+
+    def add(word: str) -> None:
+        if word and word not in _QUERY_STOPWORDS and word not in seen:
+            seen.add(word)
+            tokens.append(word)
+
+    for pattern in patterns:
+        fragment = str(pattern or "")
+        if fragment.startswith("%"):
+            fragment = fragment[1:]
+        if fragment.endswith("%"):
+            fragment = fragment[:-1]
+        fragment = (
+            fragment.replace("\\\\", " ")
+            .replace("\\%", "%")
+            .replace("\\_", "_")
+        )
+        for token in re.findall(r"[a-z0-9]+", fragment.lower()):
+            add(token)
+            # "catalogue" and "catalog" are one word to the gate.
+            add(fold_token(token))
+    return tokens
+
+
+def _search_document():
+    """The normalized work text a tender is prefiltered on.
+
+    This expression must stay identical to the GIN index in migration
+    ``0014_search_prefilter``. Lowercasing and collapsing every non-word run to
+    a space makes the full-text tokens equal to the gate's own normalized
+    words, so the query is a true superset rather than an approximation.
+    """
+
+    document = (
+        func.coalesce(Tender.work_title, "")
+        .op("||")(" ")
+        .op("||")(func.coalesce(Tender.work_type, ""))
+        .op("||")(" ")
+        .op("||")(func.coalesce(Tender.location, ""))
+    )
+    return func.to_tsvector(
+        text("'simple'"),
+        func.regexp_replace(
+            func.lower(document),
+            "[^a-z0-9]+",
+            " ",
+            text("'g'"),
+        ),
+    )
 
 
 #: How much a read can tell us, best first. A manual upload is the user's own
@@ -252,23 +345,23 @@ class TenderRepository:
                 )
             )
         if match_patterns:
-            work_clauses = []
-            for pattern in match_patterns:
-                work_clauses.extend(
-                    (
-                        Tender.work_title.ilike(pattern, escape="\\"),
-                        Tender.work_type.ilike(pattern, escape="\\"),
-                        Tender.location.ilike(pattern, escape="\\"),
+            tokens = _pattern_tokens(match_patterns)
+            if tokens:
+                query = func.to_tsquery(
+                    text("'simple'"),
+                    # Prefix matching keeps a folded word's spelling variants
+                    # ("catalog" vs "catalogue") inside the superset without
+                    # enumerating every form the gate could accept.
+                    " | ".join(f"{token}:*" for token in tokens),
+                )
+                statement = statement.where(
+                    or_(
+                        _search_document().op("@@")(query),
+                        Tender.source_type == "manual_upload",
+                        CompanyTender.saved_at.is_not(None),
+                        CompanyTender.bidding_at.is_not(None),
                     )
                 )
-            statement = statement.where(
-                or_(
-                    *work_clauses,
-                    Tender.source_type == "manual_upload",
-                    CompanyTender.saved_at.is_not(None),
-                    CompanyTender.bidding_at.is_not(None),
-                )
-            )
         return list(self.session.execute(statement).all())
 
     def create(self, values: dict[str, Any]) -> Tender:

@@ -20,6 +20,7 @@ human can edit the words without losing the version a past judgment used.
 
 from __future__ import annotations
 
+import json
 import uuid
 from typing import Any, Iterable
 
@@ -35,10 +36,11 @@ from app.discovery.roles import (
     ROLE_SUPPORT,
     ROLES,
     classify_term,
+    is_bare_process_word,
     role_term,
     term_text,
 )
-from app.discovery.work_text import normalize_text
+from app.discovery.work_text import canonical_term, normalize_text
 from app.models.identity import Company, CompanyDocument
 from app.models.understanding import CompanyBrief
 from app.repositories.intelligence import stable_hash
@@ -47,7 +49,7 @@ from app.repositories.understanding import (
     CompanyUnderstandingRepository,
 )
 
-BRIEF_VERSION = "2026-11-22.1"
+BRIEF_VERSION = "2026-12-01.1"
 MAX_TERMS_PER_ROLE = 120
 MAX_PROJECTS = 60
 MAX_CERTIFICATIONS = 40
@@ -91,7 +93,14 @@ def _clean(value: Any, limit: int = 500) -> str | None:
 
 
 def _dedupe_key(term: str) -> str:
-    return normalize_text(term)
+    """One identity per phrase: spelling, plural and word order do not count.
+
+    Two sources can produce ``document digitisation`` and ``document
+    digitization``. Keeping both would let one notice match twice and look like
+    two pieces of evidence, so the second spelling is merged into the first.
+    """
+
+    return canonical_term(term) or normalize_text(term)
 
 
 def _role_priority(role: str) -> int:
@@ -144,36 +153,145 @@ def _payload_from_groups(
     groups: dict[str, dict[str, dict[str, Any]]],
     projects: list[dict[str, Any]],
     certifications: list[dict[str, Any]],
+    limits: dict[str, int | None] | None = None,
 ) -> dict[str, Any]:
+    """Assemble a brief payload, optionally with the caps lifted.
+
+    The caps are a safety valve, not a rule. ``limits`` exists so the recall
+    audit can count what the caps would drop without writing a second
+    implementation of this assembly. ``None`` for one entry means "no cap";
+    omitting ``limits`` keeps the shipped defaults.
+    """
+
+    caps = limits or {}
+    term_cap = caps.get("terms", MAX_TERMS_PER_ROLE)
+    project_cap = caps.get("projects", MAX_PROJECTS)
+    cert_cap = caps.get("certifications", MAX_CERTIFICATIONS)
     payload: dict[str, Any] = {
         "summary": summary,
-        "projects": projects[:MAX_PROJECTS],
-        "certifications": certifications[:MAX_CERTIFICATIONS],
+        "projects": projects if project_cap is None else projects[:project_cap],
+        "certifications": (
+            certifications if cert_cap is None else certifications[:cert_cap]
+        ),
         "rules_version": BRIEF_VERSION,
     }
     for role, key in ROLE_KEYS.items():
-        payload[key] = sorted(
+        values = sorted(
             groups[role].values(),
             key=lambda item: (str(item.get("term") or "").casefold()),
-        )[:MAX_TERMS_PER_ROLE]
+        )
+        payload[key] = values if term_cap is None else values[:term_cap]
     return payload
 
 
-def _summary(payload: dict[str, Any]) -> str:
-    def names(key: str, limit: int = 6) -> str:
-        values = [
-            str(item.get("term"))
-            for item in payload.get(key) or []
-            if isinstance(item, dict) and item.get("term")
-        ]
-        return ", ".join(values[:limit]) if values else "none yet"
+def _write_summary(payload: dict[str, Any]) -> str:
+    """A readable note about the brief, written only from the brief itself.
 
-    return (
-        f"Core work: {names('core_terms')}. "
-        f"Adjacent declared work: {names('adjacent_terms')}. "
-        f"Support services: {names('support_terms')}. "
-        f"Generic recall terms: {names('generic_terms')}."
+    This replaces the old role-list line ("Core work: a, b. Adjacent ..."),
+    which read like a form dump and told a human nothing about how the matcher
+    would use the words. Every sentence below is derived from terms already in
+    the payload; nothing is invented, and a term that is not in the brief is not
+    named. The note is long on purpose - it is the company-facing explanation of
+    the same text the comparison reads.
+    """
+
+    def terms(key: str) -> list[str]:
+        return [
+            str(item.get("term")).strip()
+            for item in payload.get(key) or []
+            if isinstance(item, dict) and str(item.get("term") or "").strip()
+        ]
+
+    def quoted(values: list[str], limit: int = 12) -> str:
+        if not values:
+            return "none yet"
+        shown = ", ".join(f'"{value}"' for value in values[:limit])
+        if len(values) <= limit:
+            return shown
+        return f"{shown}, and {len(values) - limit} more"
+
+    core = terms("core_terms")
+    adjacent = terms("adjacent_terms")
+    support = terms("support_terms")
+    generic = terms("generic_terms")
+    projects = [
+        item for item in payload.get("projects") or [] if isinstance(item, dict)
+    ]
+    certifications = [
+        item for item in payload.get("certifications") or [] if isinstance(item, dict)
+    ]
+
+    paragraphs: list[str] = []
+    paragraphs.append(
+        "This note describes the company's own work brief: the text discovery "
+        "compares a notice against before it decides whether the notice is worth "
+        "showing. It is deliberately separate from eligibility. A word here can "
+        f"rank a notice, but it can never pass a mandatory criterion. The brief "
+        f"holds {len(core)} core kinds of work, {len(adjacent)} adjacent "
+        f"services, {len(support)} support terms and {len(generic)} recall "
+        f"words, together with {len(projects)} project"
+        f"{'' if len(projects) == 1 else 's'} and {len(certifications)} "
+        f"certification{'' if len(certifications) == 1 else 's'}."
     )
+
+    paragraphs.append(
+        f"The core work is {quoted(core)}. A core term is the strongest evidence "
+        "the matcher has: it came from a capability a human confirmed or from the "
+        "work family of a delivered project, so a notice that repeats one of "
+        "these phrases can rank at the top of the list. A core term counts once "
+        "however often the notice repeats it, and two spellings or two word "
+        "orders of the same phrase count once, not twice."
+    )
+
+    paragraphs.append(
+        f"Adjacent work is {quoted(adjacent)}. These are services or sectors the "
+        "company declared but has not confirmed from a document, so they rank "
+        "below core work and never above it. Delivery language is "
+        f"{quoted(support)}: it describes how the work is done, which is why a "
+        "notice that only shares a support word stays low in the list until a "
+        f"human or the comparison judges it. Recall words are {quoted(generic)}; "
+        "they widen the search and are never enough, on their own, to rank a "
+        "notice as the company's work."
+    )
+
+    if projects or certifications:
+        project_text = (
+            ", ".join(
+                f'"{str(item.get("title") or "Untitled project")}"'
+                + (
+                    f" ({str(item.get('work_family'))})"
+                    if item.get("work_family")
+                    else ""
+                )
+                for item in projects[:8]
+            )
+            or "none yet"
+        )
+        cert_text = (
+            ", ".join(f'"{str(item.get("title") or "Untitled")}"' for item in certifications[:8])
+            or "none yet"
+        )
+        paragraphs.append(
+            f"The projects behind the core work are {project_text}. A project is "
+            "the strongest fit evidence in the brief because it names work the "
+            "company actually delivered. Certifications are "
+            f"{cert_text}. They "
+            "are kept for eligibility evidence and never make a notice the "
+            "company's kind of work, so a certified supplier is not shown a "
+            "tender merely because it holds the certificate."
+        )
+
+    paragraphs.append(
+        "When the brief records a page, a printed label and a verbatim line for a "
+        "term, that term came from a company document and a reader can trace it "
+        "back to the page. Otherwise the term was declared in the profile. An "
+        "edit is saved as a new version, so an older judgment still names the "
+        "words it used. A phrase typed into a stronger section is downgraded "
+        "when it is really delivery or recall language, and a bare process word "
+        "such as \"processing\" or \"scanning\" is refused, because on its own "
+        "it would match almost every notice."
+    )
+    return "\n\n".join(paragraphs)
 
 
 def payload_terms(payload: dict[str, Any] | None) -> dict[str, list[str]]:
@@ -263,7 +381,17 @@ class CompanyBriefService:
         return payload_signature(payload)
 
     # --------------------------------------------------------------- generate
-    def derive_payload(self, company: Company) -> dict[str, Any]:
+    def derive_payload(
+        self,
+        company: Company,
+        *,
+        limits: dict[str, int | None] | None = None,
+    ) -> dict[str, Any]:
+        """The brief this profile would produce, with the caps applied.
+
+        ``limits`` is used by the recall audit to see what the shipped caps
+        would drop; the read path always calls this with the defaults.
+        """
         groups = _groups()
         capabilities = self.understanding.confirmed_capabilities(company.id)
         experiences = self.understanding.confirmed_experiences(company.id)
@@ -384,29 +512,34 @@ class CompanyBriefService:
                 },
             )
 
-        certifications = self._certifications(company.id)
+        certifications = self._certifications(
+            company.id, limit=(limits or {}).get("certifications", MAX_CERTIFICATIONS)
+        )
         payload = _payload_from_groups(
             summary="",
             groups=groups,
             projects=projects,
             certifications=certifications,
+            limits=limits,
         )
-        payload["summary"] = _summary(payload)
+        payload["summary"] = _write_summary(payload)
         return payload
 
-    def _certifications(self, company_id: uuid.UUID) -> list[dict[str, Any]]:
-        rows = list(
-            self.session.scalars(
-                select(CompanyDocument)
-                .where(
-                    CompanyDocument.company_id == company_id,
-                    CompanyDocument.deleted_at.is_(None),
-                    CompanyDocument.document_type.in_(sorted(CERTIFICATION_TYPES)),
-                )
-                .order_by(CompanyDocument.created_at.desc())
-                .limit(MAX_CERTIFICATIONS)
-            ).all()
+    def _certifications(
+        self, company_id: uuid.UUID, *, limit: int | None = MAX_CERTIFICATIONS
+    ) -> list[dict[str, Any]]:
+        statement = (
+            select(CompanyDocument)
+            .where(
+                CompanyDocument.company_id == company_id,
+                CompanyDocument.deleted_at.is_(None),
+                CompanyDocument.document_type.in_(sorted(CERTIFICATION_TYPES)),
+            )
+            .order_by(CompanyDocument.created_at.desc())
         )
+        if limit is not None:
+            statement = statement.limit(limit)
+        rows = list(self.session.scalars(statement).all())
         return [
             {
                 "title": row.title or row.document_type,
@@ -478,6 +611,54 @@ class CompanyBriefService:
             self.session.flush()
         return row
 
+    def add_term(
+        self,
+        company: Company,
+        *,
+        term: str,
+        role: str = ROLE_ADJACENT,
+        actor_user_id: uuid.UUID | None = None,
+        commit: bool = True,
+    ) -> CompanyBrief:
+        """Add one human-supplied work phrase as a new brief version.
+
+        This is the "relevant because ..." action: a human names the missing
+        phrase, and the phrase becomes declared work. It is deliberately
+        ``adjacent`` (one declared phrase), never a confirmed core capability,
+        so a single added phrase cannot outrank the evidence ladder. A bare
+        process word or a place name is refused with the fix in the message.
+        """
+
+        cleaned = role_term(term)
+        if not cleaned:
+            raise BadRequest(
+                f"'{term}' is not a work phrase. Name the kind of work the "
+                "notice does, for example 'court record digitisation'."
+            )
+        if role not in ROLES:
+            role = ROLE_ADJACENT
+        payload = self.current_payload(company.id)
+        if payload is None:
+            payload = self.derive_payload(company)
+        payload = json.loads(json.dumps(payload))
+        key = ROLE_KEYS.get(role, "adjacent_terms")
+        values = list(payload.get(key) or [])
+        values.append(
+            {
+                "term": cleaned,
+                "role": role,
+                "source": "review",
+                "state": "confirmed" if role == ROLE_CORE else "declared",
+            }
+        )
+        payload[key] = values
+        return self.save(
+            company,
+            payload=payload,
+            actor_user_id=actor_user_id,
+            commit=commit,
+        )
+
     def _clean_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(payload, dict):
             raise BadRequest("A company brief must be a JSON object.")
@@ -492,6 +673,20 @@ class CompanyBriefService:
                     continue
                 stored_role = role
                 derived = classify_term(term, confirmed=role == ROLE_CORE)
+                # A bare process verb cannot be core work: "processing" is the
+                # verb of a scanning notice, an electrical notice and a fuel
+                # notice alike. Refusing it here, with the fix, is kinder than
+                # silently demoting it and letting the human wonder why the
+                # term never ranks anything.
+                if is_bare_process_word(term) and role in (ROLE_CORE, ROLE_ADJACENT):
+                    raise BadRequest(
+                        f"'{term}' names a process, not a kind of work, so it "
+                        "cannot be core or declared work on its own. Add the "
+                        f"object it works on (for example 'data {term}' or "
+                        f"'examination {term}'), or move it to generic "
+                        "recall terms where it can find notices without "
+                        "ranking them."
+                    )
                 # The section the human put the term in is the role they chose.
                 # A clearly support/generic phrase cannot be saved as core by
                 # mistake, though: the deterministic rule downgrades it.
@@ -526,7 +721,7 @@ class CompanyBriefService:
             ],
         )
         if not clean["summary"]:
-            clean["summary"] = _summary(clean)
+            clean["summary"] = _write_summary(clean)
         return clean
 
     # ------------------------------------------------------------------- out

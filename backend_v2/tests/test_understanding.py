@@ -377,7 +377,9 @@ def test_an_unanchored_yes_is_a_suggestion_not_a_match(client, fake_email):
     assert similarity["anchor_verified"] is False
 
 
-def test_a_no_demotes_but_never_hides_the_tender(client, fake_email):
+def test_a_no_against_a_core_phrase_parks_the_tender_for_a_human(
+    client, fake_email
+):
     headers, _document, understanding = _confirmed_company(
         client, fake_email, email="demote@example.com"
     )
@@ -390,7 +392,8 @@ def test_a_no_demotes_but_never_hides_the_tender(client, fake_email):
     )
     score_before = before_row["relevance"]["match_score"]
     tier_before = before_row["relevance"]["tier"]
-    assert tier_before == 1
+    # One confirmed core phrase is rung 2: real evidence, below two phrases.
+    assert tier_before == 2
 
     app.dependency_overrides[get_ai_provider] = lambda: SimilarityAI(
         answer="no",
@@ -409,10 +412,14 @@ def test_a_no_demotes_but_never_hides_the_tender(client, fake_email):
         item for item in after.json()["items"] if item["id"] == tender["id"]
     )
     assert row["similarity"]["answer"] == "no"
-    assert row["relevance"]["tier"] == 6
-    assert row["relevance"]["bucket"] == "possible"
-    assert row["relevance"]["match_score"] < score_before
-    assert 0.40 <= row["relevance"]["match_score"] <= 0.48
+    # A "no" against a whole core phrase is a contradiction only a human can
+    # settle: the row stays visible, marked parked, and keeps its rung.
+    assert row["relevance"]["ai_state"] == "parked"
+    assert row["relevance"]["tier"] == tier_before
+    assert row["relevance"]["bucket"] == "strong"
+    assert row["relevance"]["match_score"] == score_before
+    assert after.json()["ai"]["parked"] == 1
+    assert after.json()["ai"]["hidden"] == 0
 
 
 class MappingAI:
@@ -702,5 +709,5 @@ def test_a_support_only_yes_stays_in_the_possible_band(client, fake_email):
 
     listed = client.get("/api/tenders?sort=match_desc", headers=headers)
     item = next(row for row in listed.json()["items"] if row["id"] == tender["id"])
-    assert item["relevance"]["tier"] == 5
+    assert item["relevance"]["tier"] == 6
     assert item["relevance"]["bucket"] == "possible"

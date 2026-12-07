@@ -1,22 +1,30 @@
 """Deterministic, explainable profile fit for discovered tenders.
 
-Fit is an ordered evidence ladder, not a score-first sum:
+Fit is an ordered evidence ladder counted in *matched brief terms*, not in
+score points. One term is one piece of evidence, however many times the notice
+repeats it, and two spellings of the same phrase are one term:
 
-1. an exact multi-word **core** work phrase from the company brief;
-2. another **core** work match (a one-word core term or a partial token);
-3. an **adjacent** declared work match, with the company's region;
-4. an adjacent declared work match alone;
-5. a **support** term (``technical support``, ``document retrieval``) with the
-   region;
-6. a support term alone, or a **generic** recall word alone;
+1. **two or more core** phrases, or **one core plus one adjacent** phrase;
+2. one core phrase, or **two or more adjacent** phrases;
+3. one adjacent phrase **plus an object overlap** (the notice names one of the
+   objects the company's phrase works on);
+4. one adjacent phrase;
+5. two or more **support** terms (delivery, not the work);
+6. one support term, an object overlap alone, or a **generic** recall word;
 7. nothing, or the AI could not tell.
 
-The distinction matters. A confirmed capability is not automatically core:
-``technical support`` is support, while ``document scanning`` is core. Generic
-words such as ``technology`` or ``web pages`` may find a notice, but they never
-rank it above the lowest visible rung. The editable company brief supplies the
-roles; before a brief is generated the same deterministic role rules are
-applied to the profile and confirmed understanding.
+The order answers one complaint directly: a single shared word must never
+outrank several real phrase matches. A term matches *fully* only when the whole
+phrase is present, in any word order. A single shared word is an **overlap**,
+never a core match, and an overlap can lift a row no higher than rung 6. A
+process verb with no object (``processing``, ``conversion``) is recall-only:
+it may find a notice, never rank one, because every kind of company uses it.
+
+The distinction between roles matters. A confirmed capability is core;
+``technical support`` is support; ``technology`` is generic. Generic words may
+find a notice but never lift it above the bottom visible rung. The editable
+company brief supplies the roles; before a brief is generated the same
+deterministic role rules are applied to the profile and confirmed understanding.
 
 The matcher works on the *work phrase*, never on the buyer. Places, department
 names, organisation acronyms and boilerplate words (``computer``, ``document``,
@@ -24,12 +32,18 @@ names, organisation acronyms and boilerplate words (``computer``, ``document``,
 :mod:`app.discovery.work_text`. That is what stops a scanning firm matching a
 public works department because the department's name contains "technical".
 
+The company's region is a tie-break, never a rung: it orders two rows on the
+same rung and is named in the reasons, but a notice is not more of the
+company's work because it happens to be nearby.
+
 This module never decides eligibility. A high fit cannot pass a mandatory
 criterion, and the assessment remains the only place that does.
 """
 
 from __future__ import annotations
 
+import json
+from functools import lru_cache
 from typing import Any
 
 from app.discovery.models import Relevance
@@ -39,16 +53,22 @@ from app.discovery.roles import (
     ROLE_GENERIC,
     ROLE_SUPPORT,
     classify_term,
+    is_bare_process_word,
     role_term,
     term_text,
 )
 from app.discovery.work_text import (
     ACRONYM_EXPANSIONS,
     CONNECTORS,
+    canonical_term,
     clean_term,
     contains,
+    fold_token,
     normalize_text,
+    singular,
+    spelling_variants,
     term_match,
+    term_match_prepared,
     term_tokens,
     term_variants as _term_variants,
     tokens,
@@ -59,7 +79,7 @@ MIN_TERM_LENGTH = 3
 
 #: Bumped whenever the matching rules change. A stored verdict stamped with an
 #: older version is recomputed rather than reused.
-RULES_VERSION = "2026-11-22.1"
+RULES_VERSION = "2026-12-02.1"
 
 #: How much one human "not relevant" for a work type demotes a match. Small on
 #: purpose: it reorders and demotes, it never bans a word.
@@ -231,14 +251,66 @@ def _role_split(
     return out
 
 
+def _canonical_groups(groups: dict[str, list[str]]) -> dict[str, list[str]]:
+    """One entry per phrase, strongest role first, and no bare process verbs.
+
+    Two spellings of the same phrase (``document digitisation`` /
+    ``document digitization``) are one term, and so are two word orders
+    (``data processing`` / ``processing of data``). Counting both would let a
+    single notice look like two pieces of evidence and reach a rung it did not
+    earn.
+
+    A bare process verb is moved to the recall-only group, because
+    ``processing`` cannot say *which* work a notice is. This is done here, at
+    the one place every caller reads the role groups from, so the read path,
+    the prefilter and the audit cannot disagree about the role of a term.
+    """
+
+    out: dict[str, list[str]] = {
+        ROLE_CORE: [],
+        ROLE_ADJACENT: [],
+        ROLE_SUPPORT: [],
+        ROLE_GENERIC: [],
+    }
+    seen: set[str] = set()
+    for role in (ROLE_CORE, ROLE_ADJACENT, ROLE_SUPPORT, ROLE_GENERIC):
+        for term in groups.get(role) or []:
+            key = canonical_term(term) or normalize_text(term)
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            target = role
+            if role in (ROLE_CORE, ROLE_ADJACENT) and is_bare_process_word(term):
+                target = ROLE_GENERIC
+            out[target].append(term)
+    return out
+
+
 def company_terms(company: dict) -> dict[str, list[str]]:
     """Split a profile into ordered, cleaned role groups.
 
-    A stored ``brief`` wins. Otherwise the same deterministic role rules are
-    applied to confirmed understanding (core/support/generic) and to the
-    declared services/sectors/keywords (adjacent/support/generic). A phrase is
-    removed from a weaker group when a stronger group already states it.
+    The same profile is classified against every tender on a page, so the
+    role-group derivation (which cleans and canonicalizes each phrase) is
+    cached by the profile's own content. The key preserves list order because
+    two terms competing for one word are claimed in the order the profile
+    declares, and that order can change which term a reason names.
     """
+
+    try:
+        key = json.dumps(company, sort_keys=True, default=str)
+    except (TypeError, ValueError):
+        return _company_terms_uncached(company)
+    cached = _company_terms_cached(key)
+    return {role: list(values) for role, values in cached.items()}
+
+
+@lru_cache(maxsize=128)
+def _company_terms_cached(key: str) -> dict[str, list[str]]:
+    return _company_terms_uncached(json.loads(key))
+
+
+def _company_terms_uncached(company: dict) -> dict[str, list[str]]:
+    """The uncached derivation behind :func:`company_terms`."""
 
     preferences = company.get("preferences") or {}
     understanding = _clean_terms(
@@ -271,6 +343,7 @@ def company_terms(company: dict) -> dict[str, list[str]]:
         + _as_list(company.get("region"))
         + _as_list(preferences.get("regions"))
     )
+    groups = _canonical_groups(groups)
     return {
         ROLE_CORE: groups[ROLE_CORE],
         ROLE_ADJACENT: groups[ROLE_ADJACENT],
@@ -354,18 +427,34 @@ def _stable_value(value: Any) -> Any:
 def prefilter_terms(terms: list[str]) -> list[str]:
     """A SQL contains-prefilter that is a superset of the work matcher.
 
-    It includes the phrase variants, every token of a phrase, and both sides of
-    a known acronym expansion. A prefilter that misses a row the gate would keep
-    hides it from the list; a prefilter that is too broad only reads a few more
-    rows, which the gate then judges.
+    It includes the phrase variants, every token of a phrase **and that
+    token's singular**, and both sides of a known acronym expansion.
+
+    The singular matters: the gate compares singularised tokens, so a brief
+    term ``quality checks`` matches a notice that says ``Medical Check``. A
+    prefilter that only searched ``checks`` dropped five such rows — a
+    deterministic false negative, not a tuning miss. The recall audit proves
+    the superset on every run and fails when it does not hold.
+
+    A prefilter that misses a row the gate would keep hides it from the list;
+    a prefilter that is too broad only reads a few more rows, which the gate
+    then judges.
     """
 
     out: list[str] = []
     for term in terms:
         out.extend(term_variants(term))
         for token in term_tokens(term):
-            if len(token) >= MIN_TERM_LENGTH:
-                out.append(token)
+            if len(token) < MIN_TERM_LENGTH:
+                continue
+            for value in (token, singular(token)):
+                if not value:
+                    continue
+                out.append(value)
+                # The gate compares folded spellings, so the prefilter has to
+                # search both spellings of a word or a row the gate would keep
+                # never reaches the gate at all.
+                out.extend(spelling_variants(value))
         base = normalize_text(term)
         if base in ACRONYM_EXPANSIONS:
             out.extend(term_tokens(ACRONYM_EXPANSIONS[base]))
@@ -406,24 +495,68 @@ def understanding_terms_from_rows(
     return cleaned
 
 
-def _match_group(work: str, terms: list[str]) -> tuple[list[str], list[tuple[str, str]]]:
+def _match_group(
+    work_tokens: list[str],
+    work_folded: set[str],
+    terms: list[str],
+) -> tuple[list[str], list[tuple[str, str]], list[tuple[str, str]]]:
+    """Split one role group into full matches, object overlaps and verb overlaps.
+
+    The pair returned for an overlap is ``(term, word)`` so the reason can name
+    where the word came from: "names 'metadata' from your core work 'metadata
+    conversion'" is checkable by the reader; "shares a word" is not.
+    """
+
     full: list[str] = []
-    partial: list[tuple[str, str]] = []
+    objects: list[tuple[str, str]] = []
+    processes: list[tuple[str, str]] = []
     for term in terms:
-        result = term_match(work, term)
+        result = term_match_prepared(work_tokens, work_folded, term)
         if not result:
             continue
         kind, token = result
         if kind == "full":
             full.append(term)
-        elif token:
-            partial.append((term, token))
-    return full, partial
+        elif kind == "object" and token:
+            objects.append((term, token))
+        elif kind == "process" and token:
+            processes.append((term, token))
+    return full, objects, processes
 
 
-def _support_units(full: list[str], partial: list[tuple[str, str]]) -> tuple[int, int]:
-    full_units = sum(2 if len(term_tokens(term)) >= 2 else 1 for term in full)
-    return full_units, len(partial)
+#: Roles in strength order. Two roles answering to the same word is one piece
+#: of evidence, so the stronger role claims the word first.
+ROLE_ORDER = (ROLE_CORE, ROLE_ADJACENT, ROLE_SUPPORT, ROLE_GENERIC)
+
+
+def _distinct_matches(
+    full_by_role: dict[str, list[str]]
+) -> tuple[dict[str, list[str]], set[str]]:
+    """Count a term only when it adds a word no stronger match already used.
+
+    ``examination processing`` (core) and ``examination`` (adjacent) both match
+    a notice that says "examination processing". The word ``examination`` is
+    one piece of evidence, not two, so the adjacent term is not a second
+    independent match; otherwise one phrase would look like two and reach a
+    rung the company did not earn.
+
+    Two genuinely different phrases that share one word still both count
+    (``court digitisation`` and ``court records``), because each adds a word
+    the other does not have.
+    """
+
+    kept: dict[str, list[str]] = {}
+    covered: set[str] = set()
+    for role in ROLE_ORDER:
+        values: list[str] = []
+        for term in full_by_role.get(role) or []:
+            words = {fold_token(token) for token in term_tokens(term)}
+            if words and words <= covered:
+                continue
+            values.append(term)
+            covered |= words
+        kept[role] = values
+    return kept, covered
 
 
 def _region_match(region_words: str, regions: list[str]) -> bool:
@@ -448,7 +581,7 @@ def _region_match(region_words: str, regions: list[str]) -> bool:
 
 def _rejected_terms(
     matched: list[str],
-    partial: list[tuple[str, str]],
+    partial: list[str],
     negative: dict[str, int] | None,
 ) -> list[str]:
     if not negative:
@@ -469,12 +602,12 @@ def _rejected_terms(
             for key in keys
         ):
             rejected.append(term)
-    for term, token in partial:
-        if term in negative:
-            rejected.append(term)
+    for token in partial:
+        if token in negative:
+            rejected.append(token)
             continue
         if any(token == key or token in term_tokens(key) for key in keys):
-            rejected.append(term)
+            rejected.append(token)
     return list(dict.fromkeys(rejected))
 
 
@@ -486,39 +619,95 @@ def _assess_terms(
     negative: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     work = normalize_text(work)
-    core_full, core_partial = _match_group(work, terms.get(ROLE_CORE, []))
-    adjacent_full, adjacent_partial = _match_group(
-        work, terms.get(ROLE_ADJACENT, [])
-    )
-    support_full, support_partial = _match_group(
-        work, terms.get(ROLE_SUPPORT, [])
-    )
-    generic_full, generic_partial = _match_group(
-        work, terms.get(ROLE_GENERIC, [])
-    )
+    # Match each term against one prepared notice, not against a string that
+    # every term has to normalize again. This is the read path's hot loop.
+    work_tokens = tokens(work)
+    work_folded = {fold_token(token) for token in work_tokens}
 
-    core_units = sum(_support_units(core_full, core_partial))
-    adjacent_units = sum(_support_units(adjacent_full, adjacent_partial))
-    support_units = sum(_support_units(support_full, support_partial))
-    generic_units = sum(_support_units(generic_full, generic_partial))
+    # Full phrases first: they decide which words are already evidence, so an
+    # overlap cannot reuse a word a phrase match has claimed.
+    full: dict[str, list[str]] = {}
+    raw_objects: dict[str, list[tuple[str, str]]] = {}
+    raw_processes: dict[str, list[tuple[str, str]]] = {}
+    for role in ROLE_ORDER:
+        matched, objects, processes = _match_group(
+            work_tokens, work_folded, terms.get(role, [])
+        )
+        full[role] = matched
+        raw_objects[role] = objects
+        raw_processes[role] = processes
+    full, covered = _distinct_matches(full)
+
+    def _keep_overlaps(
+        raw: dict[str, list[tuple[str, str]]]
+    ) -> dict[str, list[tuple[str, str]]]:
+        """One overlap per word, strongest role first, never a word already used."""
+
+        out: dict[str, list[tuple[str, str]]] = {}
+        seen: set[str] = set()
+        for role in ROLE_ORDER:
+            kept: list[tuple[str, str]] = []
+            for term, token in raw.get(role) or []:
+                key = fold_token(token)
+                if not key or key in covered or key in seen:
+                    continue
+                seen.add(key)
+                kept.append((term, token))
+            out[role] = kept
+        return out
+
+    object_overlap = _keep_overlaps(raw_objects)
+    process_overlap = _keep_overlaps(raw_processes)
+    # A verb and an object of the same word is one overlap, not two: the word
+    # was already spent as an object.
+    spent = {
+        fold_token(token)
+        for words in object_overlap.values()
+        for _term, token in words
+    }
+    for role in ROLE_ORDER:
+        process_overlap[role] = [
+            (term, token)
+            for term, token in process_overlap[role]
+            if fold_token(token) not in spent
+        ]
+
+    core = full[ROLE_CORE]
+    adjacent = full[ROLE_ADJACENT]
+    support = full[ROLE_SUPPORT]
+    generic = full[ROLE_GENERIC]
+    object_words = [
+        (term, token) for role in ROLE_ORDER for term, token in object_overlap[role]
+    ]
+    process_words = [
+        (term, token) for role in ROLE_ORDER for term, token in process_overlap[role]
+    ]
+    has_object = bool(object_words)
+    has_process = bool(process_words)
     region_match = _region_match(region_words, terms.get("regions", []))
 
-    # The evidence ladder. An exact multi-word core phrase is the strongest
-    # signal; a confirmed single word or a partial token is the next rung. A
-    # support-only phrase can never sit above an adjacent work match, and a
-    # generic word can never lift itself above the bottom visible rung.
-    core_exact_phrase = bool(core_full) and any(
-        len(term_tokens(term)) >= 2 for term in core_full
-    )
-    if core_full and (core_exact_phrase or adjacent_full or support_full):
+    # The evidence ladder. It counts brief *terms*, not words in the notice: a
+    # term repeated five times is one term, and two spellings of it are one
+    # term. A single phrase never outranks several, and a shared word never
+    # outranks a phrase. A shared *object* can lift one declared phrase
+    # (rung 3); a shared *verb* cannot, because every kind of work uses it.
+    if len(core) >= 2:
         tier = 1
-    elif core_full or core_partial:
+    elif len(core) == 1 and adjacent:
+        tier = 1
+    elif len(core) == 1:
         tier = 2
-    elif adjacent_full or adjacent_partial:
-        tier = 3 if region_match else 4
-    elif support_full or support_partial:
-        tier = 5 if region_match else 6
-    elif generic_full or generic_partial:
+    elif len(adjacent) >= 2:
+        tier = 2
+    elif len(adjacent) == 1 and has_object:
+        tier = 3
+    elif len(adjacent) == 1:
+        tier = 4
+    elif len(support) >= 2:
+        tier = 5
+    elif len(support) == 1 or has_object or has_process:
+        tier = 6
+    elif generic:
         tier = 6
     else:
         tier = 7
@@ -526,51 +715,46 @@ def _assess_terms(
     matched_terms: list[str] = []
     reasons: list[str] = []
 
-    for term in core_full:
-        if term not in matched_terms:
-            matched_terms.append(term)
+    for term in core:
+        matched_terms.append(term)
         reasons.append(f"Matches your core work: {term}")
-    for term, token in core_partial:
-        if term not in matched_terms:
-            matched_terms.append(term)
+    for term in adjacent:
+        matched_terms.append(term)
+        reasons.append(f"Matches declared work in your profile: {term}")
+    for term, word in object_overlap[ROLE_CORE]:
         reasons.append(
-            f"Related to your core work: {term} (the notice says '{token}')"
+            f"Names '{word}' from your core work '{term}' (one object word on "
+            "its own, so it is not a core match)"
         )
-    for term in adjacent_full:
-        if term not in matched_terms:
-            matched_terms.append(term)
-        reasons.append(f"Matches your adjacent declared work: {term}")
-    for term, token in adjacent_partial:
-        if term not in matched_terms:
-            matched_terms.append(term)
+    for term, word in object_overlap[ROLE_ADJACENT]:
         reasons.append(
-            f"Related to your adjacent declared work: {term} "
-            f"(the notice says '{token}')"
+            f"Names '{word}' from your declared work '{term}' (one object word "
+            "on its own)"
         )
-    for term in support_full:
-        if term not in matched_terms:
-            matched_terms.append(term)
+    for term in support:
+        matched_terms.append(term)
         reasons.append(
             f"Matches a support term: {term} (delivery, not core work)"
         )
-    for term, token in support_partial:
-        if term not in matched_terms:
-            matched_terms.append(term)
+    for term, word in object_overlap[ROLE_SUPPORT]:
         reasons.append(
-            f"Related to a support term: {term} (the notice says '{token}')"
+            f"Names '{word}' from your support term '{term}'; delivery words "
+            "do not make the work yours"
         )
-    for term in generic_full:
-        if term not in matched_terms:
-            matched_terms.append(term)
+    for term in generic:
+        matched_terms.append(term)
         reasons.append(
             f"Generic recall term: {term} (used to find the notice, not to rank it)"
         )
-    for term, token in generic_partial:
-        if term not in matched_terms:
-            matched_terms.append(term)
+    for term, word in object_overlap[ROLE_GENERIC]:
         reasons.append(
-            f"Generic recall term: {term} (the notice says '{token}'; "
-            "it does not rank the notice)"
+            f"Generic recall word: '{word}' from '{term}' (it does not rank the notice)"
+        )
+    for term, word in process_words:
+        reasons.append(
+            f"Shares only the process word '{word}' from your term '{term}'; "
+            "an electrical notice, a printing notice and a document notice use "
+            "the same verb, so it finds the notice and does not rank it"
         )
 
     if tier == 7:
@@ -579,28 +763,23 @@ def _assess_terms(
             "tier": 7,
             "score": 0.0,
             "matched_terms": [],
+            "core_terms": [],
+            "adjacent_terms": [],
+            "support_terms": [],
             "reasons": [
-                "The work does not match your core, adjacent or support work profile."
+                "The work does not match your core, declared or support work profile."
             ],
             "profile_complete": True,
             "region_match": region_match,
         }
 
-    if region_match and tier in (3, 5):
-        reasons.append("The notice is in your region, which breaks the tie.")
-    elif region_match:
-        reasons.append("The notice is also in your region.")
-
-    score = band_score(
-        tier,
-        max(1, core_units + adjacent_units + support_units + generic_units),
-    )
+    overlap_count = len(object_words) + len(process_words)
+    evidence = len(core) + len(adjacent) + len(support) + len(generic) + overlap_count
+    score = band_score(tier, max(1, evidence))
+    ladder_tier = tier
     rejected = _rejected_terms(
         matched_terms,
-        core_partial
-        + adjacent_partial
-        + support_partial
-        + generic_partial,
+        [word for _term, word in object_words + process_words],
         negative,
     )
     if rejected:
@@ -608,11 +787,25 @@ def _assess_terms(
         # row stays visible, at the bottom of the possible band.
         score = max(0.0, score - DEMOTE_PENALTY * len(rejected))
         tier = min(6, max(4, tier_for_score(score)))
-        score = band_score(tier, max(1, support_units))
-        reasons.append(
-            "You marked similar work as not relevant: "
+        score = band_score(tier, max(1, evidence))
+
+    # The reason is written after the demotion and names the rung the *evidence*
+    # earned, because a two-core-phrase row demoted by feedback used to read
+    # "strongest evidence the matcher can find" beside "Fit tier 4/7" - the
+    # ladder sentence and the rung disagreed, which reads as a bug.
+    reasons.insert(0, _ladder_reason(ladder_tier, core, adjacent, support, has_object))
+    if rejected:
+        reasons.insert(
+            1,
+            f"Your 'not relevant' feedback lowered this row from rung "
+            f"{ladder_tier} to rung {tier}: "
             + ", ".join(sorted(rejected))
-            + ". It is demoted, not hidden."
+            + ". It is demoted, not hidden.",
+        )
+    if region_match:
+        reasons.append(
+            "The notice is also in your region; that orders it, it does not "
+            "raise its rung."
         )
 
     bucket = "strong" if tier <= 3 else "possible"
@@ -621,10 +814,76 @@ def _assess_terms(
         "tier": tier,
         "score": score,
         "matched_terms": list(dict.fromkeys(matched_terms)),
+        # The roles are kept separately because a later AI answer has to know
+        # whether the rules matched a whole core phrase or only a declared
+        # term: contradicting the first is a human decision, the second is a
+        # hide. ``matched_terms`` alone cannot say which.
+        "core_terms": list(dict.fromkeys(core)),
+        "adjacent_terms": list(dict.fromkeys(adjacent)),
+        "support_terms": list(dict.fromkeys(support)),
         "reasons": list(dict.fromkeys(reasons)),
         "profile_complete": True,
         "region_match": region_match,
     }
+
+
+def _ladder_reason(
+    tier: int,
+    core: list[str],
+    adjacent: list[str],
+    support: list[str],
+    has_object: bool,
+) -> str:
+    """One sentence naming why the row is on this rung, in the reader's terms."""
+
+    if tier == 1:
+        if len(core) >= 2:
+            return (
+                f"Matches {len(core)} separate pieces of your confirmed core "
+                "work, which is the strongest evidence the matcher can find."
+            )
+        return (
+            "Matches one confirmed core capability and one declared work term, "
+            "so two independent pieces of your profile agree."
+        )
+    if tier == 2:
+        if core:
+            return (
+                "Matches one confirmed core capability. One phrase alone is "
+                "real evidence, but below two agreeing phrases."
+            )
+        return (
+            f"Matches {len(adjacent)} separate terms you declared, which is as "
+            "strong as one confirmed capability."
+        )
+    if tier == 3:
+        return (
+            "Matches one declared work term and names one of the objects that "
+            "work covers."
+        )
+    if tier == 4:
+        return (
+            "Matches one term you declared. A single declared term is worth "
+            "reading, not proof of the work."
+        )
+    if tier == 5:
+        return (
+            f"Matches {len(support)} support terms: how you deliver, not the "
+            "work itself."
+        )
+    if tier == 6:
+        if support:
+            return "Matches a support term only: delivery words, not the work."
+        if has_object:
+            return (
+                "Shares one object word with your profile but no whole phrase, "
+                "so it sits at the bottom of the visible list."
+            )
+        return (
+            "Matches a shared process word only; it found the notice and does "
+            "not rank it."
+        )
+    return "No work term matches your profile."
 
 
 def score_tender(
@@ -865,6 +1124,9 @@ def classify(
             "tier": 7,
             "score": 0.0,
             "matched_terms": [],
+            "core_terms": [],
+            "adjacent_terms": [],
+            "support_terms": [],
             "reasons": ["No work profile declared yet."],
             "profile_complete": False,
             "region_match": False,

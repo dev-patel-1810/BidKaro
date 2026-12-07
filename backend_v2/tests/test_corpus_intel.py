@@ -16,7 +16,6 @@ from types import SimpleNamespace
 from sqlalchemy import select
 
 from app.core.db import SessionLocal
-from app.discovery.adjudication import adjudicate
 from app.discovery.classification import (
     CLASSIFIER_VERSION,
     classify_title,
@@ -33,6 +32,11 @@ from app.models.understanding import TenderSimilarityJudgment
 from app.repositories.corpus import TenderRepository
 from app.repositories.identity import CompanyRepository
 from app.repositories.intelligence import FeedbackRepository
+from app.services.similarity import (
+    AI_STATE_HIDDEN,
+    AI_STATE_PENDING,
+    ai_state_for,
+)
 from app.services.tender_service import TenderService
 
 NOW = datetime(2026, 11, 16, 9, 0, tzinfo=timezone.utc)
@@ -193,189 +197,159 @@ def test_the_list_reads_the_stored_verdict_instead_of_recomputing():
 
     assert total == 1
     assert service.last_verdicts[rows[0].id]["source"] == "model"
-    assert service.last_verdicts[rows[0].id]["reasons"] == [
+    # The stored reason survives, and the read path adds the AI state's own
+    # sentence ("not checked yet") rather than rewriting the stored one.
+    assert (
         "The model judged this work relevant."
-    ]
+        in service.last_verdicts[rows[0].id]["reasons"]
+    )
+    assert service.last_verdicts[rows[0].id]["ai_state"] == "pending"
 
 
-# -- the bounded adjudication ---------------------------------------------
+# -- the AI layer's states -------------------------------------------------
 
 
-class FakeProvider:
-    configured = True
-
-    def __init__(self, answers: dict[str, str]) -> None:
-        self.answers = answers
-        self.calls: list[str] = []
-
-    def complete_json(self, *, system: str, user: str) -> dict:
-        self.calls.append(user)
-        decisions = []
-        for identifier, answer in self.answers.items():
-            decisions.append({"id": identifier, "relevant": answer, "reason": "test"})
-        return {"decisions": decisions}
-
-
-class AnchorProvider:
-    """A provider that returns the anchor too, so promotion can be checked."""
+class JudgmentProvider:
+    """Answers the similarity prompt with one fixed answer per tender."""
 
     configured = True
 
-    def __init__(self, answers: dict[str, tuple[str, str]]) -> None:
-        self.answers = answers
+    def __init__(
+        self, answer: str, *, evidence: str = "", match_type: str = "no_evidence"
+    ) -> None:
+        self.answer = answer
+        self.evidence = evidence
+        self.match_type = match_type
 
     def complete_json(self, *, system: str, user: str) -> dict:
+        ids = re.findall(r"tender_id: ([0-9a-f-]{36})", user)
         return {
-            "decisions": [
+            "judgments": [
                 {
-                    "id": identifier,
-                    "relevant": answer,
-                    "anchor": anchor,
+                    "tender_id": identifier,
+                    "title": "test",
+                    "answer": self.answer,
+                    "tender_evidence": self.evidence,
+                    "company_evidence": "",
+                    "match_type": self.match_type,
                     "reason": "test",
                 }
-                for identifier, (answer, anchor) in self.answers.items()
+                for identifier in ids
             ]
         }
 
 
-class BrokenProvider:
-    configured = True
+def _force_possible(tender_id) -> None:
+    """Put one verdict in Pile A so the AI pass has a reason to look at it."""
 
-    def complete_json(self, *, system: str, user: str) -> dict:
-        from app.integrations.ai import AIError
-
-        raise AIError("upstream is down")
-
-
-def test_an_unconfigured_provider_leaves_everything_unknown():
-    items = [{"id": "one", "title": "Road work", "matched": ["road"]}]
-    answers = adjudicate(None, declared=["road"], items=items)
-    assert answers["one"]["relevant"] == "unknown"
-
-
-def test_a_provider_error_shows_the_tender_rather_than_hiding_it():
-    items = [{"id": "one", "title": "Road work", "matched": ["road"]}]
-    answers = adjudicate(BrokenProvider(), declared=["road"], items=items)
-    assert answers["one"]["relevant"] == "unknown"
-
-
-def test_unknown_ids_and_odd_answers_are_ignored():
-    class SneakyProvider:
-        configured = True
-
-        def complete_json(self, *, system: str, user: str) -> dict:
-            return {
-                "decisions": [
-                    {"id": "one", "relevant": "no", "reason": "hospital"},
-                    {"id": "not-asked", "relevant": "no", "reason": "injected"},
-                    {"id": "two", "relevant": "maybe", "reason": "unclear"},
-                ]
-            }
-
-    items = [
-        {"id": "one", "title": "Housekeeping", "matched": ["road"]},
-        {"id": "two", "title": "Road work", "matched": ["road"]},
-    ]
-    answers = adjudicate(SneakyProvider(), declared=["road"], items=items)
-
-    assert answers["one"]["relevant"] == "no"
-    # Not asked about, so it does not exist in the answer at all.
-    assert "not-asked" not in answers
-    # Anything that is not yes/no/unknown is unknown, which is shown.
-    assert answers["two"]["relevant"] == "unknown"
-
-
-def test_adjudication_demotes_a_rejected_row_and_stores_its_source():
-    tender_id = _store("Housekeeping of a district hospital")
     with SessionLocal() as session:
-        company = _company(session, services=["road"])
-        CorpusIntelligenceService(session).classify_pending(limit=50)
-        CorpusIntelligenceService(session).refresh_verdicts(limit=50)
-        # The rules call this hidden already; give it a possible verdict so the
-        # model has something to judge.
-        verdict = session.scalars(select(CompanyTenderVerdict)).first()
+        verdict = session.scalars(
+            select(CompanyTenderVerdict).where(
+                CompanyTenderVerdict.tender_id == tender_id
+            )
+        ).one()
         verdict.bucket = "possible"
         verdict.tier = 6
         verdict.source = "rules"
         session.commit()
 
-    provider = FakeProvider({str(tender_id): "no"})
+
+def _verdict_dict(row) -> dict:
+    return {
+        "bucket": row.bucket,
+        "tier": row.tier,
+        "score": float(row.score),
+        "matched_terms": list(row.matched_terms or []),
+        "reasons": list(row.reasons or []),
+    }
+
+
+def test_a_model_no_is_stored_as_a_judgment_and_hides_the_rule_visible_row():
+    tender_id = _store("Housekeeping of a district hospital")
     with SessionLocal() as session:
-        metrics = CorpusIntelligenceService(session).adjudicate_possible(
+        _company(session, services=["road"])
+        CorpusIntelligenceService(session).classify_pending(limit=50)
+        CorpusIntelligenceService(session).refresh_verdicts(limit=50)
+    _force_possible(tender_id)
+
+    with SessionLocal() as session:
+        metrics = CorpusIntelligenceService(session).adjudicate_candidates(
+            JudgmentProvider("no"), limit=10, batch_size=10, max_batches=1
+        )
+
+    assert metrics == {
+        "judged": 1,
+        "yes": 0,
+        "no": 1,
+        "unsure": 0,
+        "batches": 1,
+    }
+    with SessionLocal() as session:
+        judgment = session.scalars(
+            select(TenderSimilarityJudgment).where(
+                TenderSimilarityJudgment.tender_id == tender_id
+            )
+        ).one()
+        verdict = session.scalars(
+            select(CompanyTenderVerdict).where(
+                CompanyTenderVerdict.tender_id == tender_id
+            )
+        ).one()
+        assert judgment.answer == "no"
+        # The rules verdict is untouched: the judgment is a separate signal and
+        # the read path, not the writer, decides visibility.
+        assert verdict.bucket == "possible"
+        assert ai_state_for(_verdict_dict(verdict), judgment) == AI_STATE_HIDDEN
+
+
+def test_a_rules_hidden_row_is_not_spent_on_until_a_human_asks():
+    _store("Housekeeping of a district hospital")
+    with SessionLocal() as session:
+        _company(session, services=["road"])
+        CorpusIntelligenceService(session).classify_pending(limit=50)
+        CorpusIntelligenceService(session).refresh_verdicts(limit=50)
+
+    with SessionLocal() as session:
+        metrics = CorpusIntelligenceService(session).adjudicate_candidates(
+            JudgmentProvider("no"), limit=10, batch_size=10, max_batches=1
+        )
+
+    # Pile B: the rules already said hidden, so no tokens are spent on it.
+    assert metrics["judged"] == 0
+    assert metrics["batches"] == 0
+
+
+def test_an_unanchored_yes_is_stored_unsure_and_does_not_promote_the_row():
+    tender_id = _store("Road resurfacing of NH-48")
+    with SessionLocal() as session:
+        _company(session, services=["road"])
+        CorpusIntelligenceService(session).classify_pending(limit=50)
+        CorpusIntelligenceService(session).refresh_verdicts(limit=50)
+
+    provider = JudgmentProvider(
+        "yes", evidence="bridge construction", match_type="exact_core"
+    )
+    with SessionLocal() as session:
+        metrics = CorpusIntelligenceService(session).adjudicate_candidates(
             provider, limit=10, batch_size=10, max_batches=1
         )
 
-    assert metrics["batches"] == 1
     assert metrics["judged"] == 1
-    # A model "no" is a demotion, never a silent hide: the human can still
-    # disagree with the model.
-    assert metrics["hidden"] == 0
-    assert metrics["demoted"] == 1
+    assert metrics["unsure"] == 1
     with SessionLocal() as session:
+        judgment = session.scalars(
+            select(TenderSimilarityJudgment).where(
+                TenderSimilarityJudgment.tender_id == tender_id
+            )
+        ).one()
         verdict = session.scalars(
             select(CompanyTenderVerdict).where(
                 CompanyTenderVerdict.tender_id == tender_id
             )
         ).one()
-    assert verdict.bucket == "possible"
-    assert verdict.tier == 6
-    assert 0.40 <= verdict.score <= 0.48
-    assert verdict.source == "model"
-    assert any("not relevant" in reason for reason in verdict.reasons)
-
-
-def test_adjudication_promotes_a_yes_only_when_the_anchor_is_in_the_notice():
-    tender_id = _store("Road resurfacing of NH-48")
-    with SessionLocal() as session:
-        _company(session, services=["road"])
-        CorpusIntelligenceService(session).classify_pending(limit=50)
-        CorpusIntelligenceService(session).refresh_verdicts(limit=50)
-
-    provider = AnchorProvider({str(tender_id): ("yes", "Road resurfacing")})
-    with SessionLocal() as session:
-        CorpusIntelligenceService(session).adjudicate_possible(
-            provider, limit=10, batch_size=10, max_batches=1
-        )
-
-    with SessionLocal() as session:
-        verdict = session.scalars(
-            select(CompanyTenderVerdict).where(
-                CompanyTenderVerdict.tender_id == tender_id
-            )
-        ).one()
-    assert verdict.tier in (1, 2)
-    assert verdict.bucket == "strong"
-    assert verdict.source == "model"
-
-
-def test_an_unanchored_ai_yes_does_not_promote_the_row():
-    tender_id = _store("Road resurfacing of NH-48")
-    with SessionLocal() as session:
-        _company(session, services=["road"])
-        CorpusIntelligenceService(session).classify_pending(limit=50)
-        CorpusIntelligenceService(session).refresh_verdicts(limit=50)
-        before = session.scalars(
-            select(CompanyTenderVerdict).where(
-                CompanyTenderVerdict.tender_id == tender_id
-            )
-        ).one()
-        before_tier = before.tier
-
-    provider = AnchorProvider({str(tender_id): ("yes", "bridge construction")})
-    with SessionLocal() as session:
-        CorpusIntelligenceService(session).adjudicate_possible(
-            provider, limit=10, batch_size=10, max_batches=1
-        )
-
-    with SessionLocal() as session:
-        verdict = session.scalars(
-            select(CompanyTenderVerdict).where(
-                CompanyTenderVerdict.tender_id == tender_id
-            )
-        ).one()
-    assert verdict.tier == before_tier
-    assert verdict.bucket == "strong"
-    assert any("not promoted" in reason for reason in verdict.reasons)
+        assert judgment.answer == "unsure"
+        assert judgment.needs_confirmation is True
+        assert ai_state_for(_verdict_dict(verdict), judgment) == AI_STATE_PENDING
 
 
 class CandidateProvider:
@@ -401,7 +375,7 @@ class CandidateProvider:
         }
 
 
-def test_all_tier_adjudication_judges_a_strong_rules_row():
+def test_all_tier_adjudication_judges_a_visible_rules_row():
     tender_id = _store("Road resurfacing of NH-48")
     with SessionLocal() as session:
         company = _company(session, services=["road"])
@@ -412,8 +386,8 @@ def test_all_tier_adjudication_judges_a_strong_rules_row():
                 CompanyTenderVerdict.company_id == company.id
             )
         ).one()
-        assert verdict.tier == 3
-        assert verdict.bucket == "strong"
+        assert verdict.tier == 4
+        assert verdict.bucket == "possible"
 
     with SessionLocal() as session:
         metrics = CorpusIntelligenceService(session).adjudicate_candidates(

@@ -1,0 +1,41 @@
+{
+  "rows": {
+    "candidate_rows": 26450,
+    "distinct_urls": 4464,
+    "tenders": 3281,
+    "tenders_with_source_url": 3281
+  },
+  "by_kind": {
+    "source": 86,
+    "tender_candidate": 4378
+  },
+  "distinct_by_outcome": {
+    "stored": 3367,
+    "rejected_only": 1009,
+    "unreadable": 88
+  },
+  "conflicting_urls": 0,
+  "notices": {
+    "stored_urls": 3281,
+    "rejected_urls": 1009,
+    "rejected_and_never_stored": 1009,
+    "tenders_without_candidate": 0,
+    "stored_without_live_tender": 0,
+    "tenders_without_candidate_examples": [],
+    "stored_without_live_tender_examples": []
+  },
+  "rejection_reasons": [
+    {
+      "reason": "The work did not match the target profile.",
+      "rows": 1480
+    },
+    {
+      "reason": "The notice page could not be read.",
+      "rows": 88
+    },
+    {
+      "reason": "No closing date could be read.",
+      "rows": 22
+    }
+  ]
+}

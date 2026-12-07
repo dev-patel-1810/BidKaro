@@ -108,7 +108,7 @@ export function runIsActive(run) {
 // only say "same family of work", and an answer whose quote is not found in
 // the notice is a suggestion the human still has to confirm.
 export function similarityTone(similarity) {
-  if (!similarity) return "neutral";
+  if (!similarity || similarity.current === false) return "neutral";
   // A suggestion still waiting for the human is amber even when the model
   // said yes; only an anchored, unqualified yes is a green finding.
   if (similarity.needs_confirmation) return "amber";
@@ -118,7 +118,7 @@ export function similarityTone(similarity) {
 }
 
 export function similarityLabelKey(similarity) {
-  if (!similarity) return null;
+  if (!similarity || similarity.current === false) return null;
   if (similarity.needs_confirmation) return "discover.similarity.suggested";
   if (similarity.answer === "yes" && similarity.anchor_verified) {
     return "discover.similarity.sameWork";
@@ -165,6 +165,33 @@ export function bucketLabelKey(bucket) {
   if (bucket === "strong") return "discover.bucket.strong";
   if (bucket === "hidden") return "discover.bucket.hidden";
   return "discover.bucket.possible";
+}
+
+// What the AI layer did with the row. A pending check is shown as possible,
+// never as a finding; a parked row is a contradiction only a human can settle;
+// a hidden row only appears when the reader asked to see everything.
+const AI_STATE_TONES = {
+  pending: "amber",
+  parked: "amber",
+  hidden: "neutral",
+};
+
+export function aiStateTone(state) {
+  return AI_STATE_TONES[state] || "neutral";
+}
+
+export function aiStateLabelKey(state, current = false) {
+  if (state === "pending") {
+    // A current "pending" is an answer the model could not give, not a check
+    // that has not run yet. Labelling it "waiting" made the page promise work
+    // the drain deliberately never repeats, so it says what it is.
+    return current ? "discover.ai.unsure" : "discover.ai.pending";
+  }
+  if (state === "parked") return "discover.ai.parked";
+  if (state === "hidden") return "discover.ai.hidden";
+  // ``kept`` is already said by the similarity badge and ``not_needed`` is the
+  // normal case, so neither needs a second badge.
+  return null;
 }
 
 // A sweep is a background job with no human handoff: it is never "needs_you".

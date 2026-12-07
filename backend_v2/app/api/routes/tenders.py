@@ -22,6 +22,8 @@ from app.schemas.corpus import (
     RequirementSummaryOut,
     TenderListOut,
     TenderOut,
+    TenderUpdateOut,
+    TenderUpdatesOut,
 )
 from app.services.document_service import DocumentService
 from app.services.requirement_experience import RequirementExperienceService
@@ -62,6 +64,15 @@ def _relevance(service: TenderService, company, tender) -> dict:
         "region_match": verdict.get("region_match", False),
         "profile_complete": verdict.get("profile_complete", True),
         "source": verdict.get("source", "rules"),
+        # What the AI layer did with this row: not_needed, pending, kept,
+        # hidden or parked. A card can say "AI check pending" without guessing
+        # from the absence of a similarity panel.
+        "ai_state": verdict.get("ai_state", "not_needed"),
+        "ai_checked": verdict.get("ai_checked", False),
+        #: True when the stored answer was produced for this exact brief,
+        #: prompt and notice. A pending row with a current answer is "checked
+        #: but the model could not tell", not "waiting for a check".
+        "ai_current": bool(verdict.get("ai_current", False)),
     }
 
 
@@ -83,6 +94,9 @@ def list_tenders(
     context: AuthContext = Depends(get_auth_context),
     session: Session = Depends(get_db),
 ) -> TenderListOut:
+    from app.core.time import utcnow
+
+    read_at = utcnow()
     service = TenderService(session)
     tenders, total = service.list(
         company=context.company,
@@ -115,6 +129,8 @@ def list_tenders(
         pages=pages,
         next=str(offset + limit) if offset + limit < total else None,
         profile_complete=service.profile_complete(context.company),
+        server_time=read_at,
+        ai=service.last_ai_counts,
     )
 
 
@@ -157,6 +173,73 @@ async def create_manual_tender(
     if not created:
         response.status_code = status.HTTP_200_OK
     return TenderOut.model_validate(TenderService(session).out(tender))
+
+
+@router.get("/updates", response_model=TenderUpdatesOut)
+def tender_updates(
+    since: datetime | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    context: AuthContext = Depends(get_auth_context),
+    session: Session = Depends(get_db),
+) -> TenderUpdatesOut:
+    """The changed cards since a cursor, for in-place list updates.
+
+    A poll never reloads the page: it returns only the rows whose AI answer,
+    rules verdict or saved/dismissed state moved, plus the ids that left the
+    view. The route is declared before ``/{tender_id}`` so the literal path is
+    not parsed as a UUID.
+    """
+
+    service = TenderService(session)
+    result = service.updates(
+        context.company, since=since, limit=limit
+    )
+    items: list[TenderUpdateOut] = []
+    removed: list[uuid.UUID] = []
+    for tender, link, visible in result["rows"]:
+        if not visible:
+            removed.append(tender.id)
+            continue
+        items.append(
+            TenderUpdateOut(
+                id=tender.id,
+                relevance=_relevance(service, context.company, tender),
+                similarity=service.last_similarity.get(tender.id),
+                saved=bool(link is not None and link.saved_at),
+                bidding=bool(link is not None and link.bidding_at),
+            )
+        )
+    return TenderUpdatesOut(
+        items=items,
+        removed=removed,
+        cursor=result["cursor"],
+        server_time=result["server_time"],
+        more=result["more"],
+        ai=_drain_counts(session, context.company.id),
+    )
+
+
+def _drain_counts(session: Session, company_id: uuid.UUID) -> dict[str, int]:
+    """The last recorded AI queue counts, if the drain has run.
+
+    A missing entry is not zero: the list response already carries the live
+    counts, and the page keeps them until the review reports its own.
+    """
+
+    from app.repositories.work import AppStateRepository
+    from app.services.similarity_drain import PROGRESS_KEY
+
+    payload = AppStateRepository(session).get(PROGRESS_KEY) or {}
+    counts = (payload.get(str(company_id)) or {}).get("counts") or {}
+    if not counts:
+        return {}
+    return {
+        "pending": int(counts.get("pending") or 0),
+        "unsure": int(counts.get("unsure") or 0),
+        "hidden": int(counts.get("hidden") or 0),
+        "parked": int(counts.get("parked") or 0),
+        "kept": int(counts.get("kept") or 0),
+    }
 
 
 @router.get("/{tender_id}", response_model=TenderOut)

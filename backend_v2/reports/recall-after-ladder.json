@@ -1,0 +1,325 @@
+{
+  "generated_at": "2026-12-01T05:13:33.867582+00:00",
+  "rules_version": "2026-12-01.1",
+  "company": {
+    "id": "3e21c8ea-5066-4d13-90d5-258c6f0e2540",
+    "name": "DCS ltd"
+  },
+  "brief": {
+    "stored": true,
+    "version": 4,
+    "rules_version": "2026-11-22.1",
+    "counts": {
+      "core": 71,
+      "adjacent": 6,
+      "support": 13,
+      "generic": 5
+    },
+    "summary_chars": 511
+  },
+  "funnel": {
+    "corpus_total": 3281,
+    "open": 1442,
+    "prefilter_kept": 543,
+    "prefilter_dropped": 899,
+    "gate_visible": 373,
+    "strong": 1,
+    "possible": 372,
+    "hidden": 170,
+    "by_tier": {
+      "2": 1,
+      "4": 3,
+      "5": 2,
+      "6": 367,
+      "7": 170
+    }
+  },
+  "prefilter": {
+    "excluded": 899,
+    "lost": 0,
+    "examples": []
+  },
+  "cache": {
+    "rows": 1057,
+    "valid": 0,
+    "stale": 1057,
+    "missing": 385
+  },
+  "ai": {
+    "judged": 124,
+    "unjudged": 1318,
+    "hidden_with_yes": 0,
+    "hidden_with_yes_examples": []
+  },
+  "truncation": {
+    "core": {
+      "brief": 71,
+      "source": 69,
+      "dropped": 0
+    },
+    "adjacent": {
+      "brief": 6,
+      "source": 3,
+      "dropped": 0
+    },
+    "support": {
+      "brief": 13,
+      "source": 13,
+      "dropped": 0
+    },
+    "generic": {
+      "brief": 5,
+      "source": 9,
+      "dropped": 4
+    },
+    "projects": {
+      "brief": 11,
+      "source": 11,
+      "dropped": 0
+    },
+    "certifications": {
+      "brief": 0,
+      "source": 0,
+      "dropped": 0
+    }
+  },
+  "vocabulary": {
+    "demoted_process_terms": [
+      {
+        "term": "processing",
+        "role": "core"
+      },
+      {
+        "term": "digitalization",
+        "role": "adjacent"
+      },
+      {
+        "term": "digitization",
+        "role": "adjacent"
+      },
+      {
+        "term": "scanning",
+        "role": "adjacent"
+      }
+    ],
+    "duplicate_spellings": [
+      "document digitisation / document digitization"
+    ]
+  },
+  "discovery": {
+    "by_kind": {
+      "source": 1115,
+      "tender_candidate": 25335
+    },
+    "by_outcome": {
+      "stored": 24860,
+      "rejected": 1502,
+      "unreadable": 88
+    },
+    "top_rejections": [
+      {
+        "kind": "tender_candidate",
+        "outcome": "rejected",
+        "reason": "The work did not match the target profile.",
+        "count": 1480
+      },
+      {
+        "kind": "tender_candidate",
+        "outcome": "unreadable",
+        "reason": "The notice page could not be read.",
+        "count": 88
+      },
+      {
+        "kind": "tender_candidate",
+        "outcome": "rejected",
+        "reason": "No closing date could be read.",
+        "count": 22
+      }
+    ]
+  },
+  "samples": {
+    "strong": [
+      {
+        "tender_id": "d6c2a325-a963-44ce-a7d2-b3e40309758c",
+        "title": "RFP for Data Processing and Other IT Infrastructure",
+        "tier": 2,
+        "score": 0.81,
+        "matched_terms": [
+          "data processing"
+        ]
+      }
+    ],
+    "possible": [
+      {
+        "tender_id": "60184ccb-dd7d-4a1c-9edc-57e787e24ff6",
+        "title": "Pre-Bid EOI for Selection of Implementation Partner for Supply, Installation and Commissioning of Audio-Visual Equipment for Auditorium and CAMC for the existing Video wall along with controller",
+        "tier": 6,
+        "score": 0.41,
+        "matched_terms": []
+      },
+      {
+        "tender_id": "e2756f4a-0a7f-4bda-90f5-4cfb15140e33",
+        "title": "Pre-Bid EOI for Selection of Implementation Partner for Supply, Installation, Testing and Commissioning of CCTV Surveillance System",
+        "tier": 6,
+        "score": 0.41,
+        "matched_terms": []
+      },
+      {
+        "tender_id": "f8b92754-5eef-40ab-8705-563794ac5892",
+        "title": "COMPREHENSIVE ANNUAL MAINTENANCE CONTRACT FOR 02 NOS LIFT INSTALLED AT OPERATIONAL CONTROL BUILDING WORKSHOP AREA ANKLESHWAR ASSET FOR 03 YEARS",
+        "tier": 6,
+        "score": 0.41,
+        "matched_terms": []
+      },
+      {
+        "tender_id": "ebfecec3-4ad7-41e8-86cb-ef61e287e081",
+        "title": "Procurement of 0.108 inch Wire Line Roll of 25000 ft for Wire Line Winch Unit of Downhole Section of Well Services, Assam Asset",
+        "tier": 6,
+        "score": 0.41,
+        "matched_terms": []
+      },
+      {
+        "tender_id": "bd66cad9-65e2-4261-987a-d4692aec561c",
+        "title": "Rectification and Restoration works of the Collapsed Cable Tray Racks at the Back Side of the VAS-1 Control Room, Odalarevu Onshore Terminal",
+        "tier": 6,
+        "score": 0.41,
+        "matched_terms": []
+      },
+      {
+        "tender_id": "4dd66e99-1919-43e2-bb97-5b803bcdff24",
+        "title": "Electrification of Residential quarters for conversion of TYPE-B (92 Nos) to TYPE-D quarters (46 Nos.) in Anuvikas Township.",
+        "tier": 6,
+        "score": 0.41,
+        "matched_terms": []
+      },
+      {
+        "tender_id": "ccdd9054-dbb8-4278-a94d-ab55ab3bd783",
+        "title": "Handling, transportation, pre-fabrication, assembly, welding, erection, inspection of ADMS piping systems including erection of associated equipments in Reactor safety building (UKA), Reactor auxiliary building (UKC) of KKNPP Unit-3 and 4.",
+        "tier": 6,
+        "score": 0.41,
+        "matched_terms": []
+      },
+      {
+        "tender_id": "aeed5901-b24b-42e4-9b8f-e7759142da5b",
+        "title": "Construction of Concrete Vault for storage of Pressure tube and End Fittings of unit 2 at SWMP Kaiga Generating Station, Kaiga.",
+        "tier": 6,
+        "score": 0.41,
+        "matched_terms": []
+      },
+      {
+        "tender_id": "bdf00aff-555f-4dd4-a96e-5111628dd03b",
+        "title": "Consultancy Services for Preparation of Detailed Project Report (DPR) of 4 Lane Greenfield Corridor of NH 112 (Barasat to Bongaon) (Indicative Length 71 Km) in the State of West Bengal.",
+        "tier": 6,
+        "score": 0.42,
+        "matched_terms": []
+      },
+      {
+        "tender_id": "228325a0-0231-4838-8ccc-7cd4b9a63c80",
+        "title": "Consultancy Services for Preparation of Detailed Project Report (DPR) of Gojadanga Jangipur Section of NH 312 (Indicative Length 225 Km) in the State of West Bengal.",
+        "tier": 6,
+        "score": 0.42,
+        "matched_terms": []
+      },
+      {
+        "tender_id": "29b681b7-b705-47d1-a1f0-9bc99e5b94f9",
+        "title": "Consultancy Services for Preparation of Detailed Project Report (DPR) of Kolkata Ring Road (Indicative Length 250 Km) in the State of West Bengal.",
+        "tier": 6,
+        "score": 0.41,
+        "matched_terms": []
+      },
+      {
+        "tender_id": "d0b4827e-e0a7-4c9a-9e79-dc9299744882",
+        "title": "Construction of 6-Lane Light Vehicular Underpass (LVUP) (1X12X4.5m) at Km.45.142 (Singannagudem) along with Service Roads on Hyderabad-Yadagiri section of NH-163 in the state of Telangana on EPC Mode",
+        "tier": 6,
+        "score": 0.41,
+        "matched_terms": []
+      }
+    ],
+    "hidden": [
+      {
+        "tender_id": "ea660636-d561-4ddb-8fc4-4b9cda131da1",
+        "title": "RFQ for Edge Detection and Deterrent System for Early Warning System for North East Based Client",
+        "tier": 7,
+        "score": 0.0,
+        "matched_terms": []
+      },
+      {
+        "tender_id": "5337613e-95d1-46b0-a5a4-139ba219a6a3",
+        "title": "e-tender for SITC of Guard Patrolling (Guard Tour) System at RBI New Delhi",
+        "tier": 7,
+        "score": 0.0,
+        "matched_terms": []
+      },
+      {
+        "tender_id": "8ed0b636-3388-492f-b4fc-3fde7c2c6c00",
+        "title": "Procurement of Spares of 500kVA Perkins make DG model 2506D-E15- TAG2 for Drilling Services, ONGC Cambay Asset",
+        "tier": 7,
+        "score": 0.0,
+        "matched_terms": []
+      },
+      {
+        "tender_id": "f4b5c439-7b86-49d7-bca5-76dcb1e84a31",
+        "title": "Fabrication and Supply of Emergency Quench Tank for AGDU system at B193",
+        "tier": 7,
+        "score": 0.0,
+        "matched_terms": []
+      },
+      {
+        "tender_id": "ee7ba8bc-a5d6-4b6a-842b-901f686fe5c6",
+        "title": "Construction of a Two Lane Bridge on Manooni Khad at Ch. 79 025 adjacent to the existing old Bridge No. 80 2 on NH 154 Near Matour Junction at Kangra in the State of Himachal Pradesh on Engineering, Procurement Construction EPC Mode",
+        "tier": 7,
+        "score": 0.0,
+        "matched_terms": []
+      },
+      {
+        "tender_id": "4be4ad5e-4fc8-4e0b-9baf-fe8c8d4d8cff",
+        "title": "Construction of RCC Cross Culvert at Gokalpur Drain for improvement of drainage system in Ward No. 225 Seelampur SNZ.",
+        "tier": 7,
+        "score": 0.0,
+        "matched_terms": []
+      },
+      {
+        "tender_id": "59e47228-ce3a-437b-a299-d8c8d9292101",
+        "title": "Construction of Entry Gate Naya Bans Colony in front of School in ward no. 4 Alipur Narela Zone. (ONZ).",
+        "tier": 7,
+        "score": 0.0,
+        "matched_terms": []
+      },
+      {
+        "tender_id": "665cffe3-bc76-4873-b13a-b8261f0a1268",
+        "title": "Imp/Dev of Lane from H. No 309-501, 214-373 and 501 to B/2A IN New Vishal Market old four story by Pdg. RMC, Brick Aggregate etc in in ward No.94 RAGHUBIR Nagar.",
+        "tier": 7,
+        "score": 0.0,
+        "matched_terms": []
+      },
+      {
+        "tender_id": "1a56d415-58e3-4d4a-b48d-847e755d2a68",
+        "title": "Improvement and Upgradation of existing Drainage system by Pdg. Brick,Plaster,Steel,Slabs, RMC,RCC,Desilting etc. from WZ 513 -E to NGZ Drain out fall at Ring Road in Basai darapur Village at Ward No. 92, Punjabi Bagh. /WZ, AC-26.",
+        "tier": 7,
+        "score": 0.0,
+        "matched_terms": []
+      },
+      {
+        "tender_id": "1091d7b0-331d-40e2-a4df-6667522970b2",
+        "title": "Imp/Dev. of lane and drainage system from H.No.A-163 to A-191 and B-3 to 37 by pdg. RMC, brick Work etc. in Janta Flats Madipur and improvement of side berm from H.No.18/53 B to 12/53 B in Punjabi Bagh in Ward No.93/WZ Madipur AC-26.",
+        "tier": 7,
+        "score": 0.0,
+        "matched_terms": []
+      },
+      {
+        "tender_id": "233cafe5-da37-4d97-9eeb-ac30fc02f455",
+        "title": "Supply, Installation, Testing and Commissioning of 20 Passenger 1360 Kg lift along with civil and electrical work in the BRD ay. Panchkarma centre, Mata Gujri Hospital, Tilak Nagar under WZ ward no. 101 EE(Elect.)/WZ/2026-27/NIT No.-73 Item No. 01",
+        "tier": 7,
+        "score": 0.0,
+        "matched_terms": []
+      },
+      {
+        "tender_id": "79326ee3-a19c-498c-ac02-a5ee2ba84505",
+        "title": "Provision of new pump sets and accessories at Mukherjee Nagar (SFS Flats -I) pumping station under CLZ.",
+        "tier": 7,
+        "score": 0.0,
+        "matched_terms": []
+      }
+    ]
+  }
+}

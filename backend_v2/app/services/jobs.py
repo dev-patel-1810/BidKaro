@@ -28,6 +28,8 @@ JOB_KINDS = {
     "extract_requirements",
     "extract_company_document",
     "judge_tender_similarity",
+    "drain_similarity",
+    "generate_company_digest",
     "snapshot_tender",
     "revalidate_citations",
     "send_reminders",
@@ -240,3 +242,31 @@ class JobService:
         if last is None:
             return True
         return now - last >= timedelta(hours=self.settings.scrape_interval_hours)
+
+    # -- automatic AI review drain ---------------------------------------
+
+    def similarity_drain_due(self, *, now: datetime | None = None) -> bool:
+        """Whether the background AI review may start now.
+
+        The queue is drained by a durable job, not by a browser timer. This is
+        the scheduler's gate: a missing timestamp means "never run in this
+        database", so the first check starts immediately; after that the job
+        itself chooses the next check (the batch interval while work remains,
+        the idle window once the queue is empty, or the backoff after a
+        provider failure).
+        """
+
+        if not self.settings.similarity_drain_enabled:
+            return False
+        next_at = self.state.get_datetime("similarity_drain_next_at")
+        return next_at is None or (now or utcnow()) >= next_at
+
+    def schedule_similarity_drain(self, *, when: datetime | None = None) -> None:
+        self.state.set_datetime("similarity_drain_next_at", when or utcnow())
+        self.session.commit()
+
+    def similarity_drain_next_at(self) -> datetime | None:
+        return self.state.get_datetime("similarity_drain_next_at")
+
+    def similarity_drain_progress(self) -> dict[str, Any]:
+        return self.state.get("similarity_drain_progress") or {}
