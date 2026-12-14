@@ -11,6 +11,7 @@ from app.schemas.jobs import JobOut
 
 class DiscoverySourceOut(BaseModel):
     url: str
+    name: str | None = None
     last_seen_at: datetime | None = None
     seen_count: int
     reason: str | None = None

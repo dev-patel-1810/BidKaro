@@ -16,7 +16,7 @@ from app.core.db import SessionLocal
 from app.core.errors import BadRequest, Conflict, ServiceUnavailable
 from app.core.settings import Settings, get_settings
 from app.core.time import utcnow
-from app.discovery import sessions
+from app.discovery import portal_mail, sessions
 from app.discovery.browser import BrowserDriverUnavailable, SessionLost
 from app.discovery.captcha import parse_captcha_form
 from app.discovery.handlers import _capture_url, _save_capture, _save_challenge
@@ -62,7 +62,21 @@ def answer_challenge(
         now = utcnow()
         if challenge.expires_at <= now:
             jobs.expire_challenges()
-            raise Conflict("This request expired. Start the fetch again.")
+            raise Conflict("This request expired. Start the sweep again.")
+        carried = str((challenge.context or {}).get("transport") or "")
+
+    if carried == "feed":
+        # The listing captcha travels in the listing payload, not in a page, so
+        # the parked sweep takes the answer from its mailbox. Delivery comes
+        # first: the job is only queued again once its answer is waiting, so the
+        # next attempt cannot draw a new picture over this one.
+        if not portal_mail.deliver(job_id, answer):
+            raise Conflict(
+                "The sweep is no longer waiting for an answer. Start it again."
+            )
+        with SessionLocal() as session:
+            JobService(session, settings).signal_challenge(job_id, company_id)
+        return True
 
     lane = sessions.lane(job_id)
     if lane is None or lane.lost:

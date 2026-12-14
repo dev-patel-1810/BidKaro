@@ -33,6 +33,9 @@ class JobOut(BaseModel):
     attempts: int
     max_attempts: int
     last_error: str | None = None
+    #: Live counters of the run in flight, so a long pass can be watched. The
+    #: final numbers arrive in the run's own record when it finishes.
+    progress: dict[str, Any] | None = None
     run_after: datetime
     started_at: datetime | None = None
     finished_at: datetime | None = None

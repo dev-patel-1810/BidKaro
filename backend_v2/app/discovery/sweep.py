@@ -1,297 +1,403 @@
-"""The nightly listing sweep.
+"""The nightly listing sweep: listing pages only, never a notice.
 
-A sweep is deliberately *not* a discovery walk. The walk answers "which of
-today's notices might suit this company", so it opens notices, compares work
-types against the profile and stops when it has enough. A sweep answers "what
-is on the portal at all", so it reads the directory and every listing page and
-stops before the notice page: a listing row already carries the work, the
-reference, the portal tender id and the dates, which is everything the corpus
-needs to be useful and everything the read-time matcher needs to decide
-relevance later.
+A sweep answers "what is on the portal at all". It drives the paged JSON feed in
+``feed.py`` through one HTTP session and stores each page before asking for the
+next one. A listing row already carries the work, the reference, the portal
+tender id, the organisation chain and the dates, which is everything the corpus
+needs and everything the read-time matcher needs to decide relevance later.
 
 Two consequences matter:
 
 * No profile is consulted. The corpus is global and per-company relevance is
-  computed when the list is read, so a sweep that filtered by profile would
-  bake today's profile into the corpus and quietly lose everything the company
-  did not declare yet.
-* Progress is per organisation page, not per fixed batch of rows. The caller
-  receives one batch per page, stores it, and commits before asking for the
-  next one. Cancelling therefore keeps every page that was already read and
-  costs at most the page in flight.
-
-The portal binds a notice address to the browser session that opened it, so
-the durable identifier in every stored row is the portal's own tender id, not
-the address. The address is kept as evidence in the observation trail.
+  computed when the list is read, so a sweep that filtered by profile would bake
+  today's profile into the corpus and quietly lose everything the company did
+  not declare yet.
+* Progress is per page. The caller receives one page, stores it, and commits
+  before the next one is asked for. Cancelling therefore keeps every page that
+  was already read and costs at most the page in flight.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable
-
-from app.discovery import tender_extraction as extraction
-from app.discovery.portal_walk import _LIST_ROWS_JS, _ORG_ROWS_JS, PortalWalker
 
 
-def organisation_ages(session) -> dict[str, datetime]:
-    """When each organisation was last read, for staleness ordering.
+# --------------------------------------------------------------------------- #
+# The paged feed sweep
+# --------------------------------------------------------------------------- #
 
-    Read from the observation trail, not from a saved cursor: the trail is
-    already the record of what was read and when, so a cursor would be a second
-    copy of the same fact that can disagree with it.
+#: Where an unfinished pass stores its resume point. One key, because there is
+#: one portal and one sweep: two concurrent passes would fight over the same
+#: rows and store the same pages twice.
+CHECKPOINT_KEY = "portal_listing_sweep"
+
+#: A checkpoint older than this is not resumed. The feed is sorted by publish
+#: date, so the rows at a given offset are different a day later; resuming an
+#: old cursor would skip the top of today's list and then call the pass
+#: complete. A stale checkpoint is dropped and the pass starts from the top.
+RESUME_WINDOW_HOURS = 6
+
+
+def _spent(handler) -> bool:
+    """Whether nothing is left that can answer a captcha.
+
+    A handler reports ``exhausted`` (the reader→human chain) or ``spent`` (a
+    lone reader). One that reports neither is treated as spent, so an unknown
+    answerer cannot turn a stop into an endless retry.
     """
 
-    from sqlalchemy import func, select
-
-    from app.models.intelligence import TenderObservation
-
-    rows = session.execute(
-        select(
-            TenderObservation.organisation,
-            func.max(TenderObservation.observed_at),
-        )
-        .where(TenderObservation.organisation.is_not(None))
-        .group_by(TenderObservation.organisation)
-    ).all()
-    ages: dict[str, datetime] = {}
-    for name, seen in rows:
-        if name and seen is not None:
-            ages[str(name)] = seen
-    return ages
+    if handler is None:
+        return True
+    for attribute in ("exhausted", "spent"):
+        value = getattr(handler, attribute, None)
+        if isinstance(value, bool):
+            return value
+    return True
 
 
-@dataclass(slots=True)
-class SweepPage:
-    """One tender list page, already turned into listing rows."""
+def _struck_out(handler) -> bool:
+    """Whether the handler answered, was refused, and has no answer left.
 
-    organisation: str
-    listing_url: str | None
-    page_number: int
-    rows_seen: int
-    notices: list[dict[str, Any]]
+    A refusal is the only thing that makes a stop a *strike*. A handler with no
+    strikes that cannot answer (a reader that is off, no person present) leaves
+    the pass short of an answer, which the caller reports as the meter or as the
+    wall — never as a refusal that did not happen.
+    """
+
+    if handler is None:
+        return False
+    if int(getattr(handler, "strikes", 0)) <= 0:
+        return False
+    return _spent(handler)
 
 
 @dataclass(slots=True)
-class SweepResult:
+class FeedSweepResult:
+    """What a listing pass did, in the terms a run report uses."""
+
+    #: Pages read and stored, including a page re-read to recover drift.
     pages: int = 0
     rows_seen: int = 0
-    organisations_total: int = 0
-    organisations_walked: int = 0
-    stopped_early: str | None = None
-    challenge: Any | None = None
-    errors: list[str] = field(default_factory=list)
+    stored: int = 0
+    updated: int = 0
+    rejected: int = 0
+    rejections: list[str] = field(default_factory=list)
+    duplicates: int = 0
+    reread_pages: int = 0
+    total: int | None = None
+    last_offset: int = 0
+    next_offset: int | None = None
+    stopped: str = "done"
+    resumed_from: int | None = None
+    captchas_drawn: int = 0
+    captcha_answers: int = 0
+    strikes: int = 0
+    captcha_note: str | None = None
+    notes: list[str] = field(default_factory=list)
+
+    def metrics(self) -> dict[str, Any]:
+        """The counters, in the shape the run report and the live progress use.
+
+        One shape for both so a page that is still running reads exactly like a
+        finished one: the frontend shows these numbers while the pass works and
+        does not have to know which half wrote them.
+        """
+
+        return {
+            "pages": self.pages,
+            "rows_seen": self.rows_seen,
+            "stored": self.stored,
+            "updated": self.updated,
+            "rejected": self.rejected,
+            "duplicates": self.duplicates,
+            "reread_pages": self.reread_pages,
+            "total_available": self.total,
+            "last_offset": self.last_offset,
+            "next_offset": self.next_offset,
+            "resumed_from": self.resumed_from,
+            "captchas_drawn": self.captchas_drawn,
+            "captcha_answers": self.captcha_answers,
+            "strikes": self.strikes,
+            "stopped": self.stopped,
+        }
 
 
-#: Called once per list page. It must store what it is given and return. The
-#: sweep does not keep the rows, so a page that was stored is never lost.
-PageSink = Callable[[SweepPage], None]
+class FeedSweeper:
+    """Read the paged feed into the corpus, one committed page at a time."""
 
+    def __init__(self, settings, *, run_id=None) -> None:
+        self.settings = settings
+        self.run_id = run_id
 
-class PortalSweeper(PortalWalker):
-    """Read the whole directory and every list page, opening no notice."""
+    # -- the pass ---------------------------------------------------------- #
 
-    def __init__(
+    def sweep(
         self,
-        driver,
         *,
-        organisation_age: dict[str, datetime] | None = None,
-        max_organisations: int = 0,
-        max_pages_per_org: int = 0,
-        **kwargs: Any,
-    ) -> None:
-        # The parent holds the browser, the directory address, the paging
-        # helpers and the step hook. A sweep has no profile, so it passes an
-        # empty one: nothing in the listing path consults it.
-        super().__init__(driver, {}, **kwargs)
-        self.organisation_age = organisation_age or {}
-        self.max_organisations = max_organisations
-        self.max_pages_per_org = max_pages_per_org
+        portal=None,
+        max_pages: int = 0,
+        handler=None,
+        on_step=None,
+        on_progress=None,
+        should_stop=None,
+    ) -> FeedSweepResult:
+        from app.discovery import feed
+        from app.discovery.portal import PortalSession
 
-    # -- public ------------------------------------------------------------
+        result = FeedSweepResult()
+        # A page report goes out while the walk is still going, so the common
+        # shape needs a word for "not finished yet". The pass overwrites this
+        # with the reason it actually stopped on every exit path below.
+        result.stopped = "running"
+        start = self._resume_point(result)
 
-    def sweep(self, on_page: PageSink) -> SweepResult:
-        result = SweepResult()
-        page = getattr(self.driver, "_page", None)
-        if page is None:
-            result.stopped_early = "The browser session has no page."
-            return result
-        self._step()
+        opened = portal is None
+        session = portal if portal is not None else PortalSession.from_settings(self.settings)
+        if handler is None and getattr(self.settings, "captcha_ocr_enabled", False):
+            from app.discovery.portal_captcha import PortalAnswerer
 
-        self.driver.open(self.directory_url)
-        organisations = list(page.evaluate(_ORG_ROWS_JS))
-        if not organisations:
-            marker = self.driver.find_challenge()
-            if marker is not None:
-                result.challenge = marker
-                result.stopped_early = (
-                    "The portal asked for a human before the directory was read."
-                )
-                return result
-            result.stopped_early = "The directory page listed no organisations."
-            return result
+            handler = PortalAnswerer(session, self.settings)
 
-        # The directory is paginated. Every page is read before any
-        # organisation is opened, so the sweep sees the whole directory rather
-        # than the first page of it.
-        for _page_number in range(2, self.max_org_pages + 1):
-            if not self._go_next_page(page):
-                break
-            more = page.evaluate(_ORG_ROWS_JS)
-            if not more:
-                break
-            organisations.extend(more)
+        page_size = int(getattr(self.settings, "portal_page_size", feed.PAGE_SIZE))
+        allowed_strikes = int(getattr(self.settings, "captcha_max_strikes", 3))
 
-        ordered = self._order(organisations)
-        result.organisations_total = len(ordered)
-        if self.max_organisations:
-            ordered = ordered[: self.max_organisations]
-
-        for organisation in ordered:
-            # Cancellation is checked between organisations as well as between
-            # rows: a sweep that has been told to stop does not open a new
-            # organisation first.
-            self._step()
-            name = str(organisation.get("name") or "")
-            try:
-                page.click(f"#{organisation['linkId']}")
-                page.wait_for_timeout(4000)
-            except Exception as exc:  # noqa: BLE001 - a dead link must not stop the sweep
-                result.errors.append(
-                    f"Could not open {name}: {type(exc).__name__}"
-                )
-                self._back_to_directory()
-                continue
-
-            if not self._landed_on_a_list():
-                marker = self.driver.find_challenge()
-                if marker is not None:
-                    result.challenge = marker
-                    result.stopped_early = (
-                        "The portal asked for a human while a tender list was read."
+        try:
+            while True:
+                try:
+                    walked = feed.walk(
+                        session,
+                        on_page=lambda page: self._store(
+                            page, result, on_step, on_progress, handler
+                        ),
+                        start_offset=start,
+                        limit=page_size,
+                        max_pages=max_pages,
+                        should_stop=should_stop,
+                        handler=handler,
                     )
+                except feed.LimitReached as exc:
+                    # The meter, not a failure. Every page already stored stays
+                    # stored, and the checkpoint is the offset that was refused,
+                    # so the next pass picks it up from there. A handler that
+                    # answered and was refused is a different report: the meter
+                    # was readable and nobody opened it.
+                    result.stopped = "limited"
+                    result.next_offset = self._checkpoint_offset()
+                    result.notes.append(
+                        f"The listing allowance ran out: {exc.message}."
+                    )
+                    if _struck_out(handler):
+                        result.stopped = "strikes"
+                        result.notes.append(
+                            "The captcha answers had all been refused and there "
+                            "was nobody left to ask."
+                        )
                     return result
-                result.errors.append(f"{name} did not open a tender list.")
-                self._back_to_directory()
-                continue
+                except feed.CaptchaNeeded as exc:
+                    # The session holds no challenge and nothing drew one: the
+                    # portal guards its index, and there was no reader and no
+                    # person to answer. Every page already stored stays stored.
+                    result.stopped = "challenge"
+                    result.next_offset = self._checkpoint_offset()
+                    result.notes.append(
+                        "The portal required a captcha answer and none was "
+                        f"available ({exc.message})."
+                    )
+                    if _struck_out(handler):
+                        result.stopped = "strikes"
+                        result.notes.append(
+                            "The captcha answers had all been refused and there "
+                            "was nobody left to ask."
+                        )
+                    return result
+                except feed.AnswerRejected as exc:
+                    # A refusal is the portal's verdict on one request. It is a
+                    # strike, the image is gone, and the pass re-enters at the
+                    # page it was refused on so the next answer is a fresh
+                    # guess rather than the same one re-sent.
+                    #
+                    # A refusal of a *sent* answer is counted by the handler, so
+                    # take whichever is higher rather than counting it twice.
+                    #
+                    # The count is the reader's leash, not the pass's: while a
+                    # person can still read a picture, the pass hands over
+                    # instead of ending. It stops only when the handler has
+                    # nothing left to try, which is what ``exhausted`` says.
+                    counted = int(getattr(handler, "strikes", 0)) if handler is not None else 0
+                    result.strikes = max(counted, result.strikes + 1)
+                    exhausted = (
+                        True
+                        if handler is None
+                        else bool(getattr(handler, "exhausted", True))
+                    )
+                    if result.strikes >= allowed_strikes and exhausted:
+                        result.stopped = "strikes"
+                        result.next_offset = self._checkpoint_offset()
+                        result.notes.append(
+                            f"The portal refused {result.strikes} captcha answers "
+                            "and there was nobody left to ask, so the run stopped "
+                            "rather than keep guessing."
+                        )
+                        return result
+                    result.notes.append(
+                        f"A captcha answer was refused ({result.strikes} of "
+                        f"{allowed_strikes})."
+                    )
+                    start = self._checkpoint_offset()
+                    continue
+                break
+        finally:
+            if handler is not None:
+                result.captchas_drawn = int(getattr(handler, "drawn", 0))
+                result.captcha_answers = int(getattr(handler, "sent", 0))
+                # The handler counts the answers it sent; the pass counts the
+                # refusals it received. Neither may lower the other.
+                result.strikes = max(
+                    int(getattr(handler, "strikes", 0)), result.strikes
+                )
+                result.captcha_note = getattr(handler, "last_note", None)
+            if opened:
+                session.close()
 
-            result.organisations_walked += 1
-            self._read_pages(page, name, result, on_page)
-            self._back_to_directory()
-
+        result.duplicates += walked.duplicates
+        result.reread_pages += walked.reread_pages
+        result.total = walked.total
+        result.next_offset = walked.next_offset
+        result.stopped = walked.stopped
+        if walked.next_offset is None:
+            self._clear_checkpoint()
         return result
 
-    # -- internals ---------------------------------------------------------
+    # -- storage ----------------------------------------------------------- #
 
-    def _order(self, organisations: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Staleness order, then the directory's own order.
-
-        An organisation that was never read comes first, then the one that was
-        read longest ago. That makes a cancelled sweep self-healing: the next
-        run starts where the last one stopped instead of re-reading the top of
-        the directory forever, and nothing needs a saved cursor.
-        """
-
-        seen: set[str] = set()
-        unique: list[dict[str, Any]] = []
-        for row in organisations:
-            name = str(row.get("name") or "").strip()
-            if not name or name in seen:
-                continue
-            seen.add(name)
-            unique.append(row)
-
-        epoch = datetime.min.replace(tzinfo=timezone.utc)
-
-        def age(row: dict[str, Any]) -> datetime:
-            value = self.organisation_age.get(str(row.get("name") or "").strip())
-            if value is None:
-                return epoch
-            if value.tzinfo is None:
-                return value.replace(tzinfo=timezone.utc)
-            return value
-
-        indexed = list(enumerate(unique))
-        indexed.sort(key=lambda pair: (age(pair[1]), pair[0]))
-        return [row for _index, row in indexed]
-
-    def _read_pages(
-        self,
-        page,
-        organisation: str,
-        result: SweepResult,
-        on_page: PageSink,
+    def _store(
+        self, page, result: FeedSweepResult, on_step, on_progress=None, handler=None
     ) -> None:
-        page_number = 1
-        while True:
-            rows = page.evaluate(_LIST_ROWS_JS)
-            listing_url = getattr(page, "url", None)
-            notices = self._listing_rows(
-                rows, organisation, listing_url, page_number
-            )
-            result.pages += 1
-            result.rows_seen += len(rows)
-            on_page(
-                SweepPage(
-                    organisation=organisation,
-                    listing_url=listing_url,
-                    page_number=page_number,
-                    rows_seen=len(rows),
-                    notices=notices,
-                )
-            )
-            if self.max_pages_per_org and page_number >= self.max_pages_per_org:
-                return
-            if not self._go_next_page(page):
-                return
-            page_number += 1
+        """Store one page and commit before the next page is read.
 
-    def _listing_rows(
-        self,
-        rows: list[dict[str, Any]],
-        organisation: str,
-        listing_url: str | None,
-        page_number: int,
-    ) -> list[dict[str, Any]]:
-        """Turn one list page into notice-shaped dictionaries.
-
-        The fields come from the row the portal printed, so nothing is
-        claimed that the row does not say. ``page_text`` stays empty on
-        purpose: no notice page was opened, and a caller that wants to cite
-        one must open it.
+        This is the whole cancellation contract: a page that reached here is
+        stored, so stopping between pages loses at most the page in flight.
         """
 
-        notices: list[dict[str, Any]] = []
-        for position, row in enumerate(rows, start=1):
-            cell = str(row.get("title") or "")
-            title, reference, tender_id = extraction.split_list_cell(cell)
-            title = self._clean_title(str(row.get("linkText") or title or ""))
-            if not title or extraction.is_listing_page(title):
-                continue
-            href = row.get("href")
-            notices.append(
-                {
-                    "title": title[:400],
-                    "tender_id": tender_id,
-                    "reference_number": reference or row.get("refFromCell"),
-                    "closing_date": row.get("closing") or "",
-                    "publishing_date": row.get("publishing") or "",
-                    "opening_date": row.get("opening") or "",
-                    "authority": organisation,
-                    "organisation_chain": extraction.normalize_text(
-                        str(row.get("chain") or "")
-                    ),
-                    "listing_url": listing_url,
-                    "notice_url": (
-                        self._notice_address(str(href)) if href else None
-                    ),
-                    "page_text": "",
-                    "verified": False,
-                    "sweep": {
-                        "list_page": page_number,
-                        "row_position": position,
-                    },
-                }
+        from app.core.db import SessionLocal
+        from app.discovery.service import DiscoveryService
+
+        if on_step is not None:
+            on_step()
+
+        with SessionLocal() as session:
+            service = DiscoveryService(session, self.settings)
+            for notice in page.notices:
+                tender, created, reason = service.ingest_notice(
+                    notice,
+                    run_id=self.run_id,
+                    extracted_from="listing_table",
+                )
+                if tender is None:
+                    result.rejected += 1
+                    if reason and reason not in result.rejections:
+                        result.rejections.append(reason)
+                elif created:
+                    result.stored += 1
+                else:
+                    result.updated += 1
+            session.commit()
+
+        result.pages += 1
+        result.rows_seen += page.rows_seen
+        result.last_offset = page.offset
+        self._save_checkpoint(page.offset + page.limit)
+        self._report(result, on_progress, handler=handler)
+
+    # -- live reporting ---------------------------------------------------- #
+
+    def _report(self, result: FeedSweepResult, on_progress, *, handler) -> None:
+        """Hand the counters to the caller after a page, so a pass is visible.
+
+        A sweep is a long HTTP pass with no window to watch, so the only honest
+        way to see it work is its own numbers. Failures are swallowed: a
+        progress write must never stop the pass that is being reported.
+        """
+
+        if on_progress is None:
+            return
+        try:
+            if handler is not None:
+                result.captchas_drawn = int(getattr(handler, "drawn", 0))
+                result.captcha_answers = int(getattr(handler, "sent", 0))
+                result.strikes = max(
+                    int(getattr(handler, "strikes", 0)), result.strikes
+                )
+                result.captcha_note = getattr(handler, "last_note", None)
+            on_progress(result.metrics())
+        except Exception:  # noqa: BLE001 - reporting is never fatal
+            pass
+
+    # -- the checkpoint ---------------------------------------------------- #
+
+    def _resume_point(self, result: FeedSweepResult) -> int:
+        """The offset to start at: a fresh checkpoint, or the top of the list."""
+
+        from datetime import timedelta
+
+        from app.core.db import SessionLocal
+        from app.core.time import utcnow
+        from app.repositories.work import AppStateRepository
+
+        with SessionLocal() as session:
+            stored = AppStateRepository(session).get(CHECKPOINT_KEY) or {}
+        offset = stored.get("offset")
+        at = stored.get("at")
+        if not isinstance(offset, int) or offset <= 0 or not at:
+            return 0
+        try:
+            when = datetime.fromisoformat(str(at))
+        except ValueError:
+            return 0
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        if utcnow() - when > timedelta(hours=RESUME_WINDOW_HOURS):
+            result.notes.append(
+                "The previous pass was too old to resume, so this one started "
+                "from the top of the list."
             )
-        return notices
+            return 0
+        result.resumed_from = offset
+        result.notes.append(f"Resumed the previous pass at offset {offset}.")
+        return offset
+
+    def _save_checkpoint(self, offset: int) -> None:
+        from app.core.db import SessionLocal
+        from app.core.time import utcnow
+        from app.repositories.work import AppStateRepository
+
+        with SessionLocal() as session:
+            AppStateRepository(session).set(
+                CHECKPOINT_KEY,
+                {
+                    "offset": int(offset),
+                    "at": utcnow().isoformat(),
+                    "run_id": str(self.run_id) if self.run_id else None,
+                },
+            )
+            session.commit()
+
+    def _clear_checkpoint(self) -> None:
+        from app.core.db import SessionLocal
+        from app.models.work import AppState
+
+        with SessionLocal() as session:
+            row = session.get(AppState, CHECKPOINT_KEY)
+            if row is not None:
+                session.delete(row)
+                session.commit()
+
+    def _checkpoint_offset(self) -> int:
+        from app.core.db import SessionLocal
+        from app.repositories.work import AppStateRepository
+
+        with SessionLocal() as session:
+            stored = AppStateRepository(session).get(CHECKPOINT_KEY) or {}
+        offset = stored.get("offset")
+        return offset if isinstance(offset, int) else 0

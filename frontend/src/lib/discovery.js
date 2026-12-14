@@ -108,7 +108,7 @@ export function runIsActive(run) {
 // only say "same family of work", and an answer whose quote is not found in
 // the notice is a suggestion the human still has to confirm.
 export function similarityTone(similarity) {
-  if (!similarity) return "neutral";
+  if (!similarity || similarity.current === false) return "neutral";
   // A suggestion still waiting for the human is amber even when the model
   // said yes; only an anchored, unqualified yes is a green finding.
   if (similarity.needs_confirmation) return "amber";
@@ -118,7 +118,7 @@ export function similarityTone(similarity) {
 }
 
 export function similarityLabelKey(similarity) {
-  if (!similarity) return null;
+  if (!similarity || similarity.current === false) return null;
   if (similarity.needs_confirmation) return "discover.similarity.suggested";
   if (similarity.answer === "yes" && similarity.anchor_verified) {
     return "discover.similarity.sameWork";
@@ -126,6 +126,26 @@ export function similarityLabelKey(similarity) {
   if (similarity.answer === "yes") return "discover.similarity.suggested";
   if (similarity.answer === "no") return "discover.similarity.differentWork";
   return "discover.similarity.unsure";
+}
+
+// The evidence hierarchy is deterministic (it comes from the matched company
+// line's role, not from the model's confidence), so the UI can tone it.
+const MATCH_TYPE_TONES = {
+  exact_core: "green",
+  semantic_core: "green",
+  adjacent: "teal",
+  support_only: "amber",
+  generic_only: "neutral",
+  no_evidence: "neutral",
+};
+
+export function matchTypeTone(matchType) {
+  return MATCH_TYPE_TONES[matchType] || "neutral";
+}
+
+export function matchTypeLabelKey(matchType) {
+  if (!matchType || !MATCH_TYPE_TONES[matchType]) return null;
+  return `discover.similarity.matchTypes.${matchType}`;
 }
 
 // The gate's three-way answer, shown as it is so a "possible match" card never
@@ -147,10 +167,41 @@ export function bucketLabelKey(bucket) {
   return "discover.bucket.possible";
 }
 
-// A sweep is a background job with no human handoff: it is never "needs_you".
+// What the AI layer did with the row. A pending check is shown as possible,
+// never as a finding; a parked row is a contradiction only a human can settle;
+// a hidden row only appears when the reader asked to see everything.
+const AI_STATE_TONES = {
+  pending: "amber",
+  parked: "amber",
+  hidden: "neutral",
+};
+
+export function aiStateTone(state) {
+  return AI_STATE_TONES[state] || "neutral";
+}
+
+export function aiStateLabelKey(state, current = false) {
+  if (state === "pending") {
+    // A current "pending" is an answer the model could not give, not a check
+    // that has not run yet. Labelling it "waiting" made the page promise work
+    // the drain deliberately never repeats, so it says what it is.
+    return current ? "discover.ai.unsure" : "discover.ai.pending";
+  }
+  if (state === "parked") return "discover.ai.parked";
+  if (state === "hidden") return "discover.ai.hidden";
+  // ``kept`` is already said by the similarity badge and ``not_needed`` is the
+  // normal case, so neither needs a second badge.
+  return null;
+}
+
+// A sweep is a background job, and until the reader's answers run out it asks
+// nobody for anything. When they do run out, a sweep the user started parks
+// with the portal's own captcha picture and waits exactly like a document
+// fetch does, so a parked sweep is still an active sweep: the panel must keep
+// its Stop button instead of offering a second Start.
 export function sweepIsActive(sweep) {
   const state = sweep?.state;
-  return state === "queued" || state === "running";
+  return state === "queued" || state === "running" || state === "needs_you";
 }
 
 // The counts the worker reported, in the order a reader wants them. Missing
@@ -161,7 +212,6 @@ export function sweepSummary(summary) {
   const count = (value) => (Number.isFinite(Number(value)) ? Number(value) : null);
   return {
     pages: count(metrics.pages),
-    organisations: count(metrics.organisations_walked),
     rows: count(metrics.rows_seen),
     stored: count(metrics.stored),
     updated: count(metrics.updated),

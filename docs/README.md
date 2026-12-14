@@ -11,7 +11,8 @@
 | 3 | [`CODING-GUIDE.md`](./CODING-GUIDE.md) | every coding session — layers, transactions, naming, recipes, tests |
 | 4 | [`SCHEMA-SPEC.md`](./SCHEMA-SPEC.md) | when writing models or an Alembic migration |
 | 5 | [`API-SURFACE.md`](./API-SURFACE.md) | when writing routes, or when wiring the frontend |
-| 6 | [`archive/DISCUSSION-TRANSCRIPT.md`](./archive/DISCUSSION-TRANSCRIPT.md) | only to understand **why** something was rejected. **History, not spec.** |
+| 6 | [`initial_scrapping.md`](./initial_scrapping.md) | when replacing the dead Stage I portal walk with the GePNIC 2.x JSON API — live findings, the captcha budget, the captcha reader's measured scores (section 14), the issue log, and the implementation plan |
+| 7 | [`archive/DISCUSSION-TRANSCRIPT.md`](./archive/DISCUSSION-TRANSCRIPT.md) | only to understand **why** something was rejected. **History, not spec.** |
 
 ## The one rule that keeps these honest
 

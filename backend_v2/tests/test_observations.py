@@ -60,7 +60,7 @@ def _observations():
 
 def test_a_stored_notice_is_recorded_with_its_tender():
     with SessionLocal() as session:
-        run = RunRepository(session).start(kind="scrape_portal")
+        run = RunRepository(session).start(kind="sweep_portal")
         service = DiscoveryService(session)
         tender, created, reason = service.ingest_notice(_notice(), run_id=run.id)
         assert created is True

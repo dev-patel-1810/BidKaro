@@ -124,7 +124,7 @@ def matched_terms(
             continue
         kind, token = result
         matched.append(term)
-        if kind == "partial" and token:
+        if kind in ("object", "process") and token:
             reasons.append(
                 f"Related to profile term: {term} (the notice says '{token}')"
             )

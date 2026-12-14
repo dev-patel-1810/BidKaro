@@ -1,0 +1,31 @@
+{
+  "tenderDetailListDto": [
+    {
+      "id": "eku7JlR3A3yl8T8yuxjgeQ",
+      "tenderId": "2026_NPCC_299841_1",
+      "tenderRefNo": "NPCC/14/JNV/2026-27/397",
+      "publishDate": "08-Dec-2026 12:15 PM",
+      "closingDate": "29-Dec-2026 03:00 PM",
+      "openingDate": "30-Dec-2026 03:30 PM",
+      "tenderTitle": "Construction of Phase B (bal) of permanent campus at JNV Dhule Maharashtra",
+      "orgChain": "National Projects Construction Corporation Limited||Western Zone (Mumbai) - NPCC",
+      "tenderValue": "4,31,95,817",
+      "showTenderValue": "true",
+      "twoStageTender": false
+    },
+    {
+      "id": "X3clC1S7-FkF3knTDffcPQ",
+      "tenderId": "2026_ILTD_299784_1",
+      "tenderRefNo": "ILP/IP/2/RC/PandF/51/T0739",
+      "publishDate": "08-Dec-2026 11:40 AM",
+      "closingDate": "18-Dec-2026 05:00 PM",
+      "openingDate": "19-Dec-2026 11:00 AM",
+      "tenderTitle": "Annual maintenance of computer hardware at the ILTD corporate office",
+      "orgChain": "ITI Limited||Corporate Office - ILTD",
+      "tenderValue": "NA",
+      "showTenderValue": "false",
+      "twoStageTender": false
+    }
+  ],
+  "tendersCount": 2074
+}

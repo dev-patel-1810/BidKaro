@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import {
@@ -23,11 +23,14 @@ import { Badge } from "../components/ui/Badge";
 import { EmptyState } from "../components/ui/EmptyState";
 import { Pagination } from "../components/ui/Pagination";
 import { Spinner } from "../components/ui/Spinner";
+import { SimilarityEvidence } from "../components/tender/SimilarityEvidence";
 import { useToast } from "../contexts/ToastContext";
 import { api, ApiError } from "../lib/api";
 import { cn, formatDate, formatDateTime, formatNumber } from "../lib/utils";
 import { capturePath, useCaptureUrl } from "../lib/useCaptureUrl";
 import {
+  aiStateLabelKey,
+  aiStateTone,
   bucketLabelKey,
   bucketTone,
   DEFAULT_TENDER_SORT,
@@ -45,6 +48,7 @@ import {
   tierTone,
 } from "../lib/discovery";
 import { tenderDeadline, tenderReference, tenderStatus, tenderTitle } from "../lib/tender";
+import { mergeTenderUpdates } from "../lib/tenderUpdates";
 
 const PAGE_SIZE = 10;
 
@@ -154,6 +158,13 @@ function TenderCard({ item, locale, onSave, onDismiss, onNotRelevant, saving, ma
               {bucket ? (
                 <Badge tone={bucketTone(bucket)}>
                   {t(bucketLabelKey(bucket), { defaultValue: bucket })}
+                </Badge>
+              ) : null}
+              {aiStateLabelKey(relevance.ai_state, relevance.ai_current) ? (
+                <Badge tone={aiStateTone(relevance.ai_state)}>
+                  {t(aiStateLabelKey(relevance.ai_state, relevance.ai_current), {
+                    defaultValue: relevance.ai_state,
+                  })}
                 </Badge>
               ) : null}
               {relevance.tier != null && Number.isFinite(Number(relevance.tier)) ? (
@@ -282,35 +293,7 @@ function TenderCard({ item, locale, onSave, onDismiss, onNotRelevant, saving, ma
           </div>
         ) : null}
 
-        {similarity ? (
-          <div className="rounded-xl border border-navy-100 px-3.5 py-2.5 dark:border-navy-800">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-navy-400">
-              {t("discover.similarity.title")}
-            </p>
-            {similarity.reason ? (
-              <p className="mt-1 text-xs leading-5 muted">{similarity.reason}</p>
-            ) : null}
-            {similarity.anchor_text ? (
-              <p className="mt-1 border-l-2 border-teal-300 pl-2 text-xs italic text-navy-700 dark:border-teal-700 dark:text-navy-200">
-                {t("discover.similarity.anchor", {
-                  text: similarity.anchor_text,
-                })}
-              </p>
-            ) : null}
-            {similarity.capabilities?.length ? (
-              <p className="mt-1 text-[11px] muted">
-                {t("discover.similarity.matched", {
-                  list: similarity.capabilities.join(", "),
-                })}
-              </p>
-            ) : null}
-            {similarity.needs_confirmation ? (
-              <p className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
-                {t("discover.similarity.pendingConfirm")}
-              </p>
-            ) : null}
-          </div>
-        ) : null}
+        {similarity ? <SimilarityEvidence similarity={similarity} /> : null}
 
         {item.fetch_state &&
         (item.fetch_state.last_error ||
@@ -354,6 +337,12 @@ function SweepPanel({ sweep, lastSweep, onStart, onCancel, starting, cancelling 
   const summary = sweepSummary(sweep?.last_summary);
   const active = sweepIsActive(lastSweep);
   const state = lastSweep?.state;
+  // The pass is plain HTTP with no window to watch, so its live counters are
+  // what "seeing it work" means: they are written after every page.
+  const live =
+    typeof lastSweep?.progress?.pages === "number"
+      ? sweepSummary({ metrics: lastSweep.progress })
+      : null;
 
   return (
     <Card>
@@ -387,8 +376,20 @@ function SweepPanel({ sweep, lastSweep, onStart, onCancel, starting, cancelling 
           <>
             <p className="flex items-center gap-2 text-xs text-teal-700 dark:text-teal-300">
               <Spinner className="h-3.5 w-3.5" />
-              {t("discover.sweep.running")}
+              {state === "needs_you"
+                ? t("discover.sweep.waiting")
+                : t("discover.sweep.running")}
             </p>
+            {live ? (
+              <p className="text-sm text-navy-900 dark:text-navy-50">
+                {t("discover.sweep.live", {
+                  pages: live.pages,
+                  rows: live.rows ?? 0,
+                  stored: live.stored ?? 0,
+                  updated: live.updated ?? 0,
+                })}
+              </p>
+            ) : null}
             {/* The cancellation contract, stated where the button is. */}
             <p className="text-xs leading-5 muted">{t("discover.sweep.cancelNote")}</p>
           </>
@@ -401,7 +402,6 @@ function SweepPanel({ sweep, lastSweep, onStart, onCancel, starting, cancelling 
             <p className="mt-1 text-sm text-navy-900 dark:text-navy-50">
               {t("discover.sweep.counts", {
                 pages: summary.pages,
-                organisations: summary.organisations ?? 0,
                 rows: summary.rows ?? 0,
                 stored: summary.stored ?? 0,
                 updated: summary.updated ?? 0,
@@ -598,6 +598,7 @@ export function DiscoverPage() {
   const [total, setTotal] = useState(0);
   const [pages, setPages] = useState(1);
   const [profileComplete, setProfileComplete] = useState(true);
+  const [aiCounts, setAiCounts] = useState({});
   const [status, setStatus] = useState(null);
   const [items, setItems] = useState([]);
   const [sources, setSources] = useState([]);
@@ -615,6 +616,15 @@ export function DiscoverPage() {
   const [similarityJob, setSimilarityJob] = useState(null);
   const [startingSimilarity, setStartingSimilarity] = useState(false);
   const [similarityError, setSimilarityError] = useState("");
+  const [review, setReview] = useState(null);
+  // The in-place update feed: a cursor from the last read and the rows the
+  // page currently holds. A poll patches these by id; it never reloads.
+  const cursorRef = useRef(null);
+  const itemsRef = useRef([]);
+
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
 
   const locale = i18n.language === "hi" ? "hi-IN" : "en-IN";
 
@@ -643,6 +653,9 @@ export function DiscoverPage() {
       setTotal(tenderResponse.total ?? tenderResponse.items?.length ?? 0);
       setPages(tenderResponse.pages ?? 1);
       setProfileComplete(tenderResponse.profile_complete !== false);
+      setAiCounts(tenderResponse.ai || {});
+      cursorRef.current =
+        tenderResponse.server_time || new Date().toISOString();
       setSources(sourceResponse.items || []);
       const latestRun = runResponse.items?.[0] || null;
       setRunDoc(latestRun);
@@ -658,6 +671,100 @@ export function DiscoverPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  // The AI review runs on the server, so the page polls a small change feed and
+  // patches the cards it already has. A card that left the view fades out; a
+  // card that was demoted changes its badge in place. There is no full reload
+  // and no per-card spinner, because a poll answers for the whole page.
+  const pollUpdates = useCallback(async () => {
+    const since = cursorRef.current;
+    if (!since) return;
+    if (
+      typeof document !== "undefined" &&
+      document.visibilityState === "hidden"
+    ) {
+      return;
+    }
+    try {
+      const [updates, reviewStatus] = await Promise.all([
+        api.get(
+          `/tenders/updates?since=${encodeURIComponent(since)}&limit=100`,
+        ),
+        api.get("/discovery/review"),
+      ]);
+      setReview(reviewStatus);
+      cursorRef.current = updates.cursor || since;
+      const before = new Map(itemsRef.current.map((row) => [row.id, row]));
+      // A row can leave the view without ever being on this page, so only the
+      // cards actually shown are counted when the total drops.
+      const { removed } = mergeTenderUpdates(itemsRef.current, updates);
+      const patches = new Map(
+        (updates.items || []).map((row) => [row.id, row]),
+      );
+      if (patches.size || removed.size) {
+        const deltas = {};
+        const bump = (state, amount) => {
+          if (!state) return;
+          deltas[state] = (deltas[state] || 0) + amount;
+        };
+        // The queue counts split a "pending" row in two: a current answer the
+        // model could not give is `unsure`, not waiting work.
+        const countKey = (relevance) => {
+          const state = relevance?.ai_state;
+          if (state === "pending" && relevance?.ai_current) return "unsure";
+          return state;
+        };
+        for (const row of patches.values()) {
+          const oldState = countKey(before.get(row.id)?.relevance);
+          const newState = countKey(row.relevance);
+          if (oldState !== newState) {
+            bump(oldState, -1);
+            bump(newState, 1);
+          }
+        }
+        for (const id of removed) {
+          const oldState = countKey(before.get(id)?.relevance);
+          if (oldState) bump(oldState, -1);
+        }
+        if (Object.keys(deltas).length) {
+          setAiCounts((current) => {
+            const next = { ...current };
+            for (const [state, amount] of Object.entries(deltas)) {
+              if (!(state in next)) continue;
+              next[state] = Math.max(0, (next[state] || 0) + amount);
+            }
+            return next;
+          });
+        }
+        setItems((rows) => mergeTenderUpdates(rows, updates).rows);
+        if (removed.size) {
+          window.setTimeout(() => {
+            setItems((rows) => rows.filter((row) => !removed.has(row.id)));
+            setTotal((value) => Math.max(0, value - removed.size));
+          }, 320);
+        }
+      }
+      if (
+        reviewStatus.counts &&
+        Object.keys(reviewStatus.counts).length &&
+        !reviewStatus.running
+      ) {
+        // A persisted snapshot can be older than the list the page just read,
+        // so it only fills in what it actually has; a key it predates (e.g. the
+        // split-out `unsure`) is kept from the live read.
+        setAiCounts((current) => ({ ...current, ...reviewStatus.counts }));
+      }
+    } catch (error) {
+      // A poll is a background courtesy: a transient failure must not throw a
+      // toast over a page the user is reading.
+      if (!(error instanceof ApiError)) throw error;
+    }
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setInterval(pollUpdates, 4000);
+    return () => window.clearInterval(timer);
+  }, [pollUpdates]);
 
   // Typing filters after a short pause instead of on every keystroke, and any
   // change of words or order starts again at page one.
@@ -704,8 +811,10 @@ export function DiscoverPage() {
   const lastSweep = sweepJob || sweepStatus?.last_sweep || null;
   const sweepActive = sweepIsActive(lastSweep);
 
-  // A sweep is a long job, so the page polls it the way it polls a run, but
-  // there is no challenge to answer: a sweep never parks for a human.
+  // A sweep is a long job, so the page polls it the way it polls a run. A
+  // manual sweep can park for a captcha the reader could not get through, and
+  // the run poller above shows that picture; this poll keeps the panel's
+  // counters and its Stop button current while the pass reads.
   useEffect(() => {
     if (!sweepActive || !lastSweep?.id) return undefined;
     let cancelled = false;
@@ -748,7 +857,10 @@ export function DiscoverPage() {
           } else if (job.last_error) {
             toast.error(job.last_error);
           }
-          await load();
+          // The answers are stored, so the change feed patches the cards that
+          // moved. A full reload would throw away the user's scroll position
+          // for a page that is already on screen.
+          await pollUpdates();
         }
       } catch (error) {
         if (cancelled) return;
@@ -760,7 +872,7 @@ export function DiscoverPage() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [similarityActive, similarityJob?.id, load, toast, t]);
+  }, [similarityActive, similarityJob?.id, pollUpdates, toast, t]);
 
   const startSimilarity = async () => {
     if (!items.length) return;
@@ -1019,12 +1131,12 @@ export function DiscoverPage() {
             <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             {t("discover.runNote")}
           </p>
-          {caps.max_notices ? (
+          {caps.page_size ? (
             <p className="text-xs muted">
               {t("discover.caps", {
-                notices: caps.max_notices,
+                rows: caps.page_size,
                 hours: caps.interval_hours ?? "—",
-                defaultValue: `Each run reads up to ${caps.max_notices} notices, every ${caps.interval_hours ?? "—"} hours.`,
+                defaultValue: `A sweep reads ${caps.page_size} tenders per listing page and keeps paging until the list ends, every ${caps.interval_hours ?? "—"} hours.`,
               })}
             </p>
           ) : null}
@@ -1091,6 +1203,30 @@ export function DiscoverPage() {
             {includeHidden ? (
               <p className="mt-1 text-xs muted">{t("discover.showAllOn")}</p>
             ) : null}
+            {aiCounts.pending ||
+            aiCounts.unsure ||
+            aiCounts.hidden ||
+            aiCounts.parked ? (
+              <p className="mt-1 text-xs muted">
+                {t("discover.ai.summary")}:{" "}
+                {[
+                  aiCounts.pending
+                    ? t("discover.ai.pendingCount", { count: aiCounts.pending })
+                    : null,
+                  aiCounts.unsure
+                    ? t("discover.ai.unsureCount", { count: aiCounts.unsure })
+                    : null,
+                  aiCounts.hidden
+                    ? t("discover.ai.hiddenCount", { count: aiCounts.hidden })
+                    : null,
+                  aiCounts.parked
+                    ? t("discover.ai.parkedCount", { count: aiCounts.parked })
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+            ) : null}
           </div>
           <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
             <div className="sm:w-56">
@@ -1149,6 +1285,50 @@ export function DiscoverPage() {
           </div>
         ) : null}
 
+        {review?.running ? (
+          <p className="flex items-center gap-2 text-xs text-teal-700 dark:text-teal-300">
+            <Spinner className="h-3.5 w-3.5" />
+            {review?.remaining
+              ? t("discover.ai.reviewRunning", { count: review.remaining })
+              : t("discover.ai.reviewChecking")}
+          </p>
+        ) : review?.remaining > 0 ? (
+          <p className="text-xs text-amber-700 dark:text-amber-300">
+            {t("discover.ai.reviewPaused", {
+              count: review.remaining,
+              time: review.next_at
+                ? formatDateTime(review.next_at, locale)
+                : t("discover.ai.reviewPausedSoon"),
+            })}
+          </p>
+        ) : null}
+
+        {review?.budget?.enabled ? (
+          <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs muted">
+            <span>
+              {t("discover.ai.budget", {
+                hour: review.budget.hour_remaining,
+                day: review.budget.day_remaining,
+              })}
+            </span>
+            {review.budget.paused ? (
+              <span className="text-amber-700 dark:text-amber-300">
+                {t("discover.ai.budgetPaused", {
+                  reason: t(
+                    `discover.ai.budgetReason.${review.budget.paused_reason}`,
+                    {
+                      defaultValue: t("discover.ai.budgetReason.company_daily"),
+                    },
+                  ),
+                  time: review.budget.resets_at
+                    ? formatDateTime(review.budget.resets_at, locale)
+                    : t("discover.ai.reviewPausedSoon"),
+                })}
+              </span>
+            ) : null}
+          </p>
+        ) : null}
+
         {similarityActive ? (
           <p className="flex items-center gap-2 text-xs text-teal-700 dark:text-teal-300">
             <Spinner className="h-3.5 w-3.5" />
@@ -1164,16 +1344,25 @@ export function DiscoverPage() {
         ) : items.length ? (
           <div className="space-y-4">
             {items.map((item) => (
-              <TenderCard
+              <div
                 key={item.id}
-                item={item}
-                locale={locale}
-                onSave={saveTender}
-                onDismiss={dismissTender}
-                onNotRelevant={markNotRelevant}
-                saving={savingId === item.id}
-                marking={markingId === item.id}
-              />
+                className={cn(
+                  "transition-all duration-300",
+                  item._removing
+                    ? "pointer-events-none -translate-y-1 scale-[0.98] opacity-0"
+                    : "opacity-100",
+                )}
+              >
+                <TenderCard
+                  item={item}
+                  locale={locale}
+                  onSave={saveTender}
+                  onDismiss={dismissTender}
+                  onNotRelevant={markNotRelevant}
+                  saving={savingId === item.id}
+                  marking={markingId === item.id}
+                />
+              </div>
             ))}
           </div>
         ) : (
@@ -1210,7 +1399,9 @@ export function DiscoverPage() {
               >
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <Badge tone="neutral">{t("discover.indexPage")}</Badge>
+                    <Badge tone="neutral">
+                      {source.name || t("discover.indexPage")}
+                    </Badge>
                     <span className="text-[11px] muted">
                       {t("discover.seenCount", {
                         count: source.seen_count,

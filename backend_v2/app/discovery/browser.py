@@ -267,6 +267,9 @@ class BrowserDriver:
     def begin_work(self) -> None:  # pragma: no cover - interface
         """Make the window unobtrusive while the software reads the portal."""
 
+    def watch(self) -> None:  # pragma: no cover - interface
+        """Leave the window where it is and uncover it, so work is visible."""
+
     def reveal(self) -> None:  # pragma: no cover - interface
         """Show the page and make the window usable for the human's answer."""
 
@@ -451,6 +454,18 @@ class LocalBrowserDriver(BrowserDriver):
         if not self._minimize():
             self._resize(_WORKING_VIEWPORT)
         self._cover()
+
+    def watch(self) -> None:
+        """Show the work instead of hiding it (``BLUR_SWEEP_SCREEN=false``).
+
+        The window is neither minimized, shrunk nor covered: a person can see
+        the portal while the software pulls the files, which is the default
+        because an invisible window looks like a hung app.
+        """
+
+        self._human_mode = False
+        self._uncover()
+        self.bring_to_front()
 
     def reveal(self) -> None:
         """Uncover the page and make the window readable for the human.

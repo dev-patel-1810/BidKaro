@@ -1,0 +1,203 @@
+{
+  "tenderDetails": {
+    "id": "jq2dnBMqPtfqDiSOSfaOQw",
+    "tenderId": "2026_BSNL_300427_1",
+    "tenderRefNo": "NIT 82/EET/ECII/CH/2026-27",
+    "tenderTitle": "Annual repair mtnce of 15 KVA Trolley mounted EA sets for CHTD Chennai",
+    "orgChain": "Bharat Sanchar Nigam Limited (Govt of India Enterprise)||BSNL Chennai Telephones District||SE Electrical",
+    "tenderBasicId": "aT_7nhgBEQKQT_l-xOo7yw",
+    "tenderStage": "To_be_Opened",
+    "formOfContract": "Works",
+    "packetNumber": 2,
+    "boTypeId": 3,
+    "tenderStatus": "Published",
+    "enableTemplateDetail": "Yes",
+    "twoStageTender": false
+  },
+  "tenderOtherInfo": {
+    "tenderBasicDetails": {
+      "tenderType": "Open Tender",
+      "tenderCategory": "Works",
+      "isAllowGte": "No",
+      "paymentMode": "Offline",
+      "isAllowMultiCurrencyForFee": "No",
+      "isAllowWithdrawl": "Yes",
+      "formOfContract": "Works",
+      "noOfCovers": 2,
+      "isAllowItemwiseTechEval": "No",
+      "isAllowMultiCurrencyForBOQ": "No",
+      "isAllowTwoStageBidding": "No",
+      "forceGTECompliance": false,
+      "mclAllowed": false,
+      "publishDate": "10-Dec-2026 01:30 PM"
+    },
+    "tenderCoverDocuments": [
+      {
+        "coverType": "Fee/PreQual/Technical",
+        "documentDTOList": [
+          {
+            "coverNo": "DVjM9S-eaUU1VmCKyYtMKg",
+            "coverType": "Fee/PreQual/Technical",
+            "coverDesc": "Annual repair mtnce of 15 KVA Trolley mounted EA sets for CHTD Chennai",
+            "docType": ".pdf"
+          }
+        ],
+        "sno": 1
+      },
+      {
+        "coverType": "Finance",
+        "documentDTOList": [
+          {
+            "coverNo": "qigOPPke23yQAh8g3o-uAw",
+            "coverType": "Finance",
+            "coverDesc": "Annual repair mtnce of 15 KVA Trolley mounted EA sets for CHTD Chennai",
+            "docType": ".xls"
+          }
+        ],
+        "sno": 2
+      }
+    ],
+    "offlinePayments": [
+      {"id": 1, "paymentInstrument": "Direct Credit"},
+      {"id": 2, "paymentInstrument": "Demand Draft"},
+      {"id": 3, "paymentInstrument": "FDR"},
+      {"id": 4, "paymentInstrument": "Bankers Cheque"},
+      {"id": 5, "paymentInstrument": "Bank Guarantee"}
+    ],
+    "onlineBankers": [],
+    "tenderFeeDetails": {
+      "tenderFee": "590",
+      "tenderFeeGST": null,
+      "processingFee": "0.00",
+      "processingFeeGST": null,
+      "totalTenderFee": "590",
+      "feePayableTo": "BSNL Chennai Telephones",
+      "feePayableAt": "Chennai",
+      "exemptionAllowed": "No",
+      "vatFee": "0.00",
+      "surchargeGST": null,
+      "otherFee": "0.00",
+      "otherChargesGST": null
+    },
+    "feeHeaderDetails": ["Tender Fee", "EMD Amount"],
+    "tenderWorkItemDetails": {
+      "tenderTitle": "Annual repair mtnce of 15 KVA Trolley mounted EA sets for CHTD Chennai",
+      "workDescription": "Annual repair mtnce of 15 KVA Trolley mounted EA sets for CHTD Chennai",
+      "preQualDetails": "Please refer Tender documents.",
+      "remarks": "NA",
+      "showTenderValue": "true",
+      "currencyName": null,
+      "tenderValue": "8,26,107",
+      "productCategory": "Electrical Works",
+      "productSubCategory": null,
+      "contractType": "Tender",
+      "bidValidity": 120,
+      "periodOfWork": "365",
+      "location": "RK nagar Chennai",
+      "pincode": 600028,
+      "prebidMeetingPlace": "NA",
+      "prebidMeetingAddress": "NA",
+      "preBidMeetingDate": "NA",
+      "bidOpeningPlace": "BSNL Electrical Circle 2 nd floor, TEbldg  Kellys",
+      "allowNDATender": "No",
+      "allowPrefBidder": "No",
+      "allowtqualifytendercritiria": "No",
+      "enableMediaPublishDate": "No",
+      "enableBulletinDate": "No",
+      "allowEagreement": "No",
+      "showBidderConsent": "false",
+      "allowBidderConsent": "No",
+      "allowLoaLevel": "No",
+      "shortTender": "No",
+      "showTenderValueAllowable": "No",
+      "tenderValueAllowableReason": null,
+      "shortTenderReason": null,
+      "isPrivilegeBidder": null,
+      "isMediaPublishAllowed": false,
+      "isTenderBulletinAllowed": false,
+      "iseAggrementAllowed": false,
+      "isEnableShortTender": false,
+      "tenderStatus": null,
+      "isFtaEnabled": false,
+      "allowFtaBidder": "No",
+      "tenderClass": "Not Applicable"
+    },
+    "tenderCriticalDates": {
+      "mediaPublishDate": null,
+      "tenderBulletinDate": null,
+      "publishDate": "10-Dec-2026 01:30 PM",
+      "docSaleStartDate": "10-Dec-2026 01:30 PM",
+      "docSaleEndDate": "17-Dec-2026 03:00 PM",
+      "clarificationStartDate": "10-Dec-2026 01:30 PM",
+      "clarificationEndDate": "17-Dec-2026 03:00 PM",
+      "bidSubStartDate": "10-Dec-2026 01:30 PM",
+      "bidSubEndDate": "17-Dec-2026 03:00 PM",
+      "bidOpeningDate": "18-Dec-2026 03:30 PM",
+      "finBidOpeningDate": null,
+      "ndaBidSubClosingDate": "NA",
+      "ndaBidSubApprovalDate": "NA",
+      "isNdaTender": false,
+      "tenderStatus": null,
+      "preBidMeetingDate": null,
+      "finPublishDate": null,
+      "finBidsubOpeningDate": null,
+      "finBidsubClosingDate": null,
+      "finPreBidMeetingDate": null,
+      "publishedDate": null
+    },
+    "nitDocuments": [
+      {
+        "id": 1,
+        "documentName": "Tendernotice_1.pdf",
+        "description": "Annual repair mtnce of 15 KVA Trolley mounted EA sets for CHTD Chennai",
+        "docSize": 335.29,
+        "docCode": "e1UzfmsxHdjyHiQYdnORdA",
+        "signedBy": "SINDHU NELLIPPILLIL PADMANABHAN",
+        "signedDate": "10-Dec-2026 12:45 PM"
+      }
+    ],
+    "workItemDocuments": [
+      {
+        "id": 1,
+        "documentType": "BOQ",
+        "documentName": "BOQ_349732.xls",
+        "description": "Annual repair mtnce of Trolley mounted EA sets, CHTD",
+        "docSize": 297.5,
+        "docCode": "jjm3xsMmfZDY66yqza_1Gg",
+        "signedBy": "SINDHU NELLIPPILLIL PADMANABHAN",
+        "signedDate": "10-Dec-2026 01:00 PM",
+        "zipDocumentName": "work_349732.zip"
+      }
+    ],
+    "ndaDocuments": [],
+    "preBidMeetingDocuments": [],
+    "foreignCurrency": [],
+    "foreignCurrencyBOQ": [],
+    "preferentialCategory": [],
+    "tenderInvitingAuthority": {
+      "invitingOfficer": "EE EC II tendering",
+      "invitingOfficerAddress": "BSNL Electrical Circle 2 nd floor, TEbldg  Kellys"
+    },
+    "showAlertMsg": null,
+    "docDownBlock": false,
+    "oiddocuments": [],
+    "tenderFtaDetails": [],
+    "emdfeeDetails": {
+      "emdAmount": "16,522",
+      "emdFeeGST": null,
+      "emdExemptionAllowed": "No",
+      "emdFeeType": "fixed",
+      "emdPercentage": "NA",
+      "emdPayableTo": "BSNL Chennai Telephones",
+      "emdPayableAt": "Chennai",
+      "bgRequired": "No",
+      "ebgRequired": "No",
+      "minDirectEmdAmount": "0",
+      "swiftTransRequired": "No",
+      "orgBgRequired": false,
+      "orgEbgRequired": false,
+      "orgSwiftTransRequired": false
+    },
+    "tenderCorrigendums": []
+  }
+}

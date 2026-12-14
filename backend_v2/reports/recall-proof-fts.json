@@ -1,0 +1,196 @@
+{
+  "generated_at": "2026-12-05T05:05:35.803451+00:00",
+  "company": {
+    "id": "3e21c8ea-5066-4d13-90d5-258c6f0e2540",
+    "name": "DCS ltd"
+  },
+  "rules_version": "2026-12-02.1",
+  "similarity_version": "2026-12-02.1",
+  "digest_version": "2026-12-02.1",
+  "digest_signature": "90e687cbe409b431f3523e732e07b10b5d9e5f6b27ec58d325bdaa9b14c650a4",
+  "brief": {
+    "stored": true,
+    "version": null,
+    "counts": {
+      "core": 68,
+      "adjacent": 3,
+      "support": 14,
+      "generic": 9
+    },
+    "frozen": true
+  },
+  "corpus": {
+    "total": 3281,
+    "listable": 822,
+    "by_tier": {
+      "1": 2,
+      "2": 4,
+      "4": 2,
+      "5": 3,
+      "6": 678,
+      "7": 2592
+    },
+    "by_bucket": {
+      "hidden": 2592,
+      "strong": 6,
+      "possible": 683
+    },
+    "by_ai_state": {
+      "pending": 3108,
+      "kept": 3,
+      "hidden": 168,
+      "parked": 1,
+      "not_needed": 1
+    }
+  },
+  "cache": {
+    "rows_for_company": 3281,
+    "invalid": 3281
+  },
+  "judgments": {
+    "stored": 445,
+    "current": 178,
+    "stale": 267,
+    "note": "a stale judgment is ignored and re-opens as pending; the final answer is rules-only until the bounded pass re-judges"
+  },
+  "prefilter": {
+    "lost": 0,
+    "examples": []
+  },
+  "ai": {
+    "hidden_with_yes": 0,
+    "examples": []
+  },
+  "labels": {
+    "total": 9,
+    "listable": 3,
+    "all": {
+      "positives": 5,
+      "positives_shown": 5,
+      "recall": 1.0,
+      "false_negative_rate": 0.0,
+      "negatives": 4,
+      "negatives_shown": 3,
+      "precision": 0.625,
+      "precision_note": null,
+      "baseline_recall": 1.0,
+      "baseline_negatives_shown": 3,
+      "rules_recall": 1.0
+    },
+    "listable_only": {
+      "positives": 3,
+      "positives_shown": 3,
+      "recall": 1.0,
+      "false_negative_rate": 0.0,
+      "negatives": 0,
+      "negatives_shown": 0,
+      "precision": null,
+      "precision_note": "no labelled negative can still be listed, so precision is undefined",
+      "baseline_recall": 1.0,
+      "baseline_negatives_shown": 0,
+      "rules_recall": 1.0
+    },
+    "rows": [
+      {
+        "tender_id": "d6c2a325-a963-44ce-a7d2-b3e40309758c",
+        "title": "RFP for Data Processing and Other IT Infrastructure",
+        "label": "relevant",
+        "listable": true,
+        "tier": 2,
+        "ai_state": "kept",
+        "baseline_visible": true,
+        "rules_visible": true,
+        "shown": true
+      },
+      {
+        "tender_id": "f2deefe8-9114-4813-afb1-240c8765f0b6",
+        "title": "Digitization of single line Electrical drawings",
+        "label": "relevant",
+        "listable": false,
+        "tier": 6,
+        "ai_state": "pending",
+        "baseline_visible": true,
+        "rules_visible": true,
+        "shown": true
+      },
+      {
+        "tender_id": "069d2e7d-8736-4af7-b673-838b1492439d",
+        "title": "Comprehensive Document Management for the Physical Records of AAICLAS, Chennai Airport",
+        "label": "relevant",
+        "listable": true,
+        "tier": 6,
+        "ai_state": "parked",
+        "baseline_visible": true,
+        "rules_visible": true,
+        "shown": true
+      },
+      {
+        "tender_id": "55e3ec12-f463-4c92-b464-0eac9760b5e0",
+        "title": "Construction of service road along Ashram to Badarpur Elevated Highway Section of Delhi Agra Section of NH 44 from Km. 8.600 to Km. 16.100 in the State of Delhi",
+        "label": "not_relevant",
+        "listable": false,
+        "tier": 6,
+        "ai_state": "pending",
+        "baseline_visible": true,
+        "rules_visible": true,
+        "shown": true
+      },
+      {
+        "tender_id": "93b06e15-b3cf-4af0-9f39-d98795618c2d",
+        "title": "Selection of a Backend Vendor for Construction and Renovation of Classrooms, Establishment of Smart Classrooms, Installation of Solar-Powered Water Filtration Systems, and Development of Ponds with Associated Infrastructure in Hooghly District, WB",
+        "label": "not_relevant",
+        "listable": false,
+        "tier": 6,
+        "ai_state": "pending",
+        "baseline_visible": true,
+        "rules_visible": true,
+        "shown": true
+      },
+      {
+        "tender_id": "c3ff5d5b-ae81-4bc9-89e2-df62fd39043b",
+        "title": "Supply and Installation of High End Operating Microscope (Laser Scanning Confocal Microscope capable of long term live cell imaging)",
+        "label": "not_relevant",
+        "listable": false,
+        "tier": 7,
+        "ai_state": "pending",
+        "baseline_visible": false,
+        "rules_visible": false,
+        "shown": false
+      },
+      {
+        "tender_id": "abb595f0-2ed5-4795-a431-31a07ca11130",
+        "title": "Providing Comprehensive Technical and Operational Support (Post-Examination Activities) for One of the Government Organization in U.P.",
+        "label": "relevant",
+        "listable": false,
+        "tier": 5,
+        "ai_state": "pending",
+        "baseline_visible": true,
+        "rules_visible": true,
+        "shown": true
+      },
+      {
+        "tender_id": "feef979a-e8bd-4eea-a3f8-10beddaf7947",
+        "title": "Project Management Consultancy Services for Construction of New Integrated Terminal Building and Allied Works including Extension of Apron at Srinagar Airport (2nd call)",
+        "label": "not_relevant",
+        "listable": false,
+        "tier": 6,
+        "ai_state": "pending",
+        "baseline_visible": true,
+        "rules_visible": true,
+        "shown": true
+      },
+      {
+        "tender_id": "fe2d1544-ad1d-4ae1-8128-0a6e11aae9cd",
+        "title": "NICSI/Website and Mobile App Development/2026/11",
+        "label": "relevant",
+        "listable": true,
+        "tier": 6,
+        "ai_state": "pending",
+        "baseline_visible": true,
+        "rules_visible": true,
+        "shown": true
+      }
+    ]
+  },
+  "alerts": []
+}

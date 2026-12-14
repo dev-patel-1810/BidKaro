@@ -14,9 +14,7 @@ from types import SimpleNamespace
 from app.core.db import SessionLocal
 from app.discovery.relevance import (
     GLOBAL_SCORE_CAP,
-    RARE_SHARE,
     classify,
-    rarity_from_titles,
     tender_matches_company,
     understanding_terms_from_rows,
 )
@@ -87,65 +85,56 @@ def test_the_region_alone_never_makes_a_match():
     assert classify(company, tender)["bucket"] == "hidden"
 
 
-def test_a_profile_phrase_is_a_strong_match():
+def test_one_declared_phrase_is_possible_not_strong():
+    """One declared phrase is worth reading; two are strong evidence.
+
+    A declared service is adjacent evidence, not a confirmed capability, so a
+    single phrase sits on rung 4. Two independent declared phrases reach rung
+    2, which is where a single confirmed core capability sits.
+    """
+
     company = _company(services=["wire scanning"])
     tender = _tender("Wire scanning of the Ganga bridge")
 
     verdict = classify(company, tender)
 
-    assert verdict["bucket"] == "strong"
-    assert verdict["tier"] == 3
+    assert verdict["bucket"] == "possible"
+    assert verdict["tier"] == 4
     assert verdict["matched_terms"] == ["wire scanning"]
 
 
 def test_two_independent_terms_are_strong_evidence():
-    company = _company(services=["road", "survey"])
-    tender = _tender("Road survey on NH-48")
+    company = _company(services=["road", "bridge"])
+    tender = _tender("Road and bridge works on NH-48")
 
     verdict = classify(company, tender)
 
     assert verdict["bucket"] == "strong"
-    assert verdict["tier"] == 3
-    assert set(verdict["matched_terms"]) == {"road", "survey"}
+    assert verdict["tier"] == 2
+    assert set(verdict["matched_terms"]) == {"road", "bridge"}
 
 
-def test_one_common_word_only_earns_possible():
-    """A word in most of the corpus cannot be the whole evidence.
+def test_the_region_orders_a_row_and_never_raises_its_rung():
+    """A nearby notice is not more the company's work because it is nearby.
 
-    The share is read from the candidate titles, so this is the data saying
-    "road" is everywhere here, not a handwritten list calling it generic.
-    """
-
-    company = _company(services=["road"])
-    titles = [f"Road repair of stretch {index}" for index in range(40)]
-    rarity = rarity_from_titles(titles, ["road"])
-    assert rarity["road"] >= 0.2
-
-    verdict = classify(company, _tender("Road repair of stretch 1"), rarity=rarity)
-
-    assert verdict["bucket"] == "possible"
-    assert verdict["tier"] == 5
-    assert "common" in verdict["reasons"][0]
-
-
-def test_one_specific_word_is_possible_not_strong():
-    """A single word is one support unit: tier 5 with the region, tier 6 without.
-
-    This is the deliberate quality trade: only a phrase, two terms or a
-    confirmed capability can make a strong match, because one word is how a
-    scanning firm matched a road department.
+    A declared work word lands on rung 4 whether the notice is in the company's
+    region or not. The region is named in the reasons and used as an ordering
+    tie-break; it is never evidence of the work.
     """
 
     company = _company(services=["photogrammetry"])
-    rarity = {"photogrammetry": 0.0}
 
-    verdict = classify(
-        company, _tender("Photogrammetry of the canal command area"), rarity=rarity
+    inside = classify(company, _tender("Photogrammetry of the canal command area"))
+    outside = classify(
+        company,
+        _tender("Photogrammetry of a canal in Kerala", location="Kerala"),
     )
 
-    assert verdict["bucket"] == "possible"
-    assert verdict["tier"] == 5
-    assert rarity["photogrammetry"] <= RARE_SHARE
+    assert inside["tier"] == outside["tier"] == 4
+    assert inside["bucket"] == outside["bucket"] == "possible"
+    assert inside["region_match"] is True
+    assert outside["region_match"] is False
+    assert any("region" in reason for reason in inside["reasons"])
 
 
 def test_a_single_keyword_outside_the_region_is_possible_not_hidden():
@@ -159,32 +148,32 @@ def test_a_single_keyword_outside_the_region_is_possible_not_hidden():
     assert verdict["region_match"] is False
 
 
-def test_a_keyword_in_the_region_is_a_better_tier():
+def test_a_support_term_stays_on_the_support_rungs_inside_the_region():
+    """The region cannot promote a support word to an adjacent work match."""
+
     company = _company(keywords=["amc"], region="Maharashtra")
     nearby = _tender("AMC of the water works", location="Maharashtra")
 
     verdict = classify(company, nearby)
 
     assert verdict["bucket"] == "possible"
-    assert verdict["tier"] == 5
+    assert verdict["tier"] == 6
     assert verdict["region_match"] is True
 
 
 def test_negative_feedback_demotes_and_never_bans():
     company = _company(services=["road resurfacing"])
-    rarity = {"road resurfacing": 0.0}
     tender = _tender("Road resurfacing of NH-48")
 
-    before = classify(company, tender, rarity=rarity)
+    before = classify(company, tender)
     after = classify(
         company,
         tender,
-        rarity=rarity,
         negative={"road resurfacing": 2},
     )
 
-    assert before["bucket"] == "strong"
-    assert before["tier"] == 3
+    assert before["bucket"] == "possible"
+    assert before["tier"] == 4
     # Demoted, but still visible: a rejected word is not a banned word. The
     # penalty is per rejected word, not per rejection, so rejecting the same
     # kind of work ten times cannot bury a tender without limit.
@@ -194,13 +183,34 @@ def test_negative_feedback_demotes_and_never_bans():
     assert after["matched_terms"] == ["road resurfacing"]
     assert any("not relevant" in reason for reason in after["reasons"])
 
-    both = classify(
-        company, tender, rarity=rarity, negative={"road": 1, "survey": 1}
-    )
+    both = classify(company, tender, negative={"road": 1, "survey": 1})
     assert both["score"] <= after["score"]
     # Still visible however often similar work is rejected.
     assert tender_matches_company(
-        company, tender, rarity=rarity, negative={"road resurfacing": 2}
+        company, tender, negative={"road resurfacing": 2}
+    )
+
+
+def test_a_feedback_demotion_explains_the_gap_between_evidence_and_rung():
+    """The ladder sentence must not claim a rung the demotion removed."""
+
+    company = _company(
+        services=["court records", "court digitisation"],
+        region="Maharashtra",
+    )
+    tender = _tender("Digitisation and scanning of court records")
+
+    before = classify(company, tender)
+    after = classify(company, tender, negative={"court records": 1})
+
+    assert before["tier"] == 2
+    assert after["tier"] >= 4
+    # The reason says the evidence matched two declared phrases and then says
+    # the feedback lowered the row, instead of leaving "strongest evidence"
+    # beside a low rung with no explanation.
+    assert any("separate terms you declared" in reason for reason in after["reasons"])
+    assert any(
+        "lowered this row from rung 2" in reason for reason in after["reasons"]
     )
 
 
@@ -225,22 +235,22 @@ def test_an_empty_profile_shows_the_corpus_without_claiming_a_match():
 # -- the ladder's top rungs ------------------------------------------------
 
 
-def test_a_confirmed_capability_with_a_keyword_is_the_best_match():
+def test_a_confirmed_capability_with_declared_work_is_the_best_match():
     company = _company(
-        understanding=["Digitisation"],
-        keywords=["land records"],
+        understanding=["court digitisation"],
+        keywords=["court records"],
     )
-    verdict = classify(company, _tender("Digitisation of land records"))
+    verdict = classify(company, _tender("Digitisation of court records"))
 
     assert verdict["tier"] == 1
     assert verdict["bucket"] == "strong"
     assert verdict["score"] <= GLOBAL_SCORE_CAP
-    assert {"digitisation", "land records"} <= set(verdict["matched_terms"])
+    assert {"court digitisation", "court records"} <= set(verdict["matched_terms"])
 
 
 def test_a_confirmed_capability_alone_is_second():
-    company = _company(understanding=["Digitisation"])
-    verdict = classify(company, _tender("Digitisation of court records"))
+    company = _company(understanding=["record scanning"])
+    verdict = classify(company, _tender("Scanning of court records"))
 
     assert verdict["tier"] == 2
     assert verdict["bucket"] == "strong"
@@ -263,11 +273,18 @@ def test_places_departments_and_acronyms_are_not_work_evidence():
 
     verdict = classify(company, tender)
 
-    assert verdict["bucket"] == "hidden"
-    assert verdict["matched_terms"] == []
-    assert verdict["reasons"] == [
-        "The work does not match your confirmed or declared work profile."
-    ]
+    # A bare technology word is recall-only: the notice is found, but it sits
+    # on the bottom visible rung instead of becoming work evidence. The place,
+    # department and acronyms contribute nothing.
+    assert verdict["bucket"] == "possible"
+    assert verdict["tier"] == 6
+    assert verdict["matched_terms"] == ["computer"]
+    assert any("Generic recall term" in reason for reason in verdict["reasons"])
+    assert all(
+        "Matches your core work" not in reason
+        and "Matches declared work" not in reason
+        for reason in verdict["reasons"]
+    )
 
 
 def test_generic_words_are_not_work_evidence():
@@ -277,7 +294,12 @@ def test_generic_words_are_not_work_evidence():
     )
     tender = _tender("Data entry and software supply")
 
-    assert classify(company, tender)["bucket"] == "hidden"
+    verdict = classify(company, tender)
+
+    assert verdict["bucket"] == "possible"
+    assert verdict["tier"] == 6
+    assert set(verdict["matched_terms"]) <= {"data", "entry", "software", "document", "computer"}
+    assert any("Generic recall term" in reason for reason in verdict["reasons"])
 
 
 def test_a_generic_word_inside_a_company_phrase_is_not_the_phrase():
@@ -294,7 +316,7 @@ def test_a_generic_word_inside_a_company_phrase_is_not_the_phrase():
     their_work = classify(company, _tender("Road construction on NH-48"))
 
     assert other_work["bucket"] == "hidden"
-    assert their_work["tier"] == 3
+    assert their_work["tier"] == 4
 
 
 def test_a_work_word_that_is_also_an_org_word_survives_inside_its_phrase():
@@ -318,11 +340,11 @@ def test_a_work_word_that_is_also_an_org_word_survives_inside_its_phrase():
         _tender("Digitisation of court records"),
     )
 
-    assert data_centre["tier"] == 3
+    assert data_centre["tier"] == 4
     assert "data centre" in data_centre["matched_terms"]
-    assert college["tier"] == 3
+    assert college["tier"] == 4
     assert "college building" in college["matched_terms"]
-    assert records["tier"] == 3
+    assert records["tier"] == 4
     assert "court records" in records["matched_terms"]
 
 
@@ -350,7 +372,7 @@ def test_word_order_and_spelling_are_the_same_work():
 
     verdict = classify(company, tender)
 
-    assert verdict["tier"] == 3
+    assert verdict["tier"] == 4
     assert "data processing" in verdict["matched_terms"]
 
 
@@ -413,6 +435,8 @@ def test_the_list_hides_what_the_gate_rejects_and_says_why(client, fake_email):
     assert irrelevant not in ids
     assert payload["total"] == 1
     item = payload["items"][0]
-    assert item["relevance"]["bucket"] == "strong"
-    assert item["relevance"]["tier"] == 3
-    assert "wire scanning" in item["relevance"]["match_reasons"][0]
+    assert item["relevance"]["bucket"] == "possible"
+    assert item["relevance"]["tier"] == 4
+    assert "wire scanning" in item["relevance"]["match_reasons"][0] or (
+        "wire scanning" in " ".join(item["relevance"]["match_reasons"])
+    )

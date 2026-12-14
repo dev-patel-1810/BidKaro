@@ -92,6 +92,7 @@ def clean_database(migrated_database):
                 "company_document_pages, company_document_terms, jobs, runs, "
                 "challenges, lane_leases, app_state, discovery_candidates, "
                 "portals, tenders, tender_documents, document_pages, "
+                "tender_details, tender_document_refs, "
                 "requirements, tender_covers, document_fetch_state, "
                 "company_requirement_flags, company_tenders, evidence_matches, "
                 "assessment_criteria, fit_assessments, checklist_tasks, "
@@ -99,6 +100,8 @@ def clean_database(migrated_database):
                 "tender_classifications, company_tender_verdicts, "
                 "company_relevance_feedback, company_capabilities, "
                 "company_experiences, tender_similarity_judgments, "
+                "company_relevance_digests, company_digest_schedule, "
+                "ai_call_events, "
                 "requirement_experience_matches "
                 "CASCADE"
             )
@@ -143,10 +146,13 @@ def clear_job_handlers():
 def clear_browser_sessions():
     """A parked test session owns a thread; never leave one behind."""
 
-    from app.discovery import sessions
+    from app.discovery import portal_mail, sessions
 
     yield
     sessions.close_all()
+    # A held listing session is a live cookie: a test must not leave one behind
+    # for the next test to trip over.
+    portal_mail.release_all()
 
 
 @pytest.fixture()

@@ -294,6 +294,10 @@ class TenderSimilarityJudgment(Base):
     model: Mapped[str | None] = mapped_column(Text)
     prompt_version: Mapped[str | None] = mapped_column(Text)
     rules_version: Mapped[str | None] = mapped_column(Text)
+    #: The feedback digest the answer was produced under. A digest is a cache
+    #: input, not a fact: when a human writes a new one, an answer produced
+    #: under the old note is re-opened for a bounded re-check.
+    digest_signature: Mapped[str | None] = mapped_column(Text)
     judged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()

@@ -20,14 +20,16 @@ from app.repositories.work import (
 from app.services.job_events import notify_job_closed
 
 JOB_KINDS = {
-    "scrape_portal",
     "sweep_portal",
+    "fetch_tender_details",
     "classify_corpus",
     "fetch_documents",
     "refresh_tender",
     "extract_requirements",
     "extract_company_document",
     "judge_tender_similarity",
+    "drain_similarity",
+    "generate_company_digest",
     "snapshot_tender",
     "revalidate_citations",
     "send_reminders",
@@ -133,6 +135,20 @@ class JobService:
     def runs_for(self, job_id: uuid.UUID, company_id: uuid.UUID) -> list[JobRun]:
         self.get_visible(job_id, company_id)
         return self.runs.list_for_job(job_id)
+
+    def progress(self, job_id: uuid.UUID) -> dict | None:
+        """The live counters of a run in flight, or ``None`` when it has none.
+
+        The sweeper writes them after every page, so a polling page can show a
+        long HTTP pass working instead of a spinner with no numbers.
+        """
+
+        run = self.runs.latest_for_job(job_id)
+        if run is None or run.status not in {"running", "needs_you"}:
+            # A finished run's numbers are its own record
+            # (``GET /api/jobs/{id}/runs``), not "live progress".
+            return None
+        return dict(run.metrics or {})
 
     # -- challenges -------------------------------------------------------
 
@@ -240,3 +256,31 @@ class JobService:
         if last is None:
             return True
         return now - last >= timedelta(hours=self.settings.scrape_interval_hours)
+
+    # -- automatic AI review drain ---------------------------------------
+
+    def similarity_drain_due(self, *, now: datetime | None = None) -> bool:
+        """Whether the background AI review may start now.
+
+        The queue is drained by a durable job, not by a browser timer. This is
+        the scheduler's gate: a missing timestamp means "never run in this
+        database", so the first check starts immediately; after that the job
+        itself chooses the next check (the batch interval while work remains,
+        the idle window once the queue is empty, or the backoff after a
+        provider failure).
+        """
+
+        if not self.settings.similarity_drain_enabled:
+            return False
+        next_at = self.state.get_datetime("similarity_drain_next_at")
+        return next_at is None or (now or utcnow()) >= next_at
+
+    def schedule_similarity_drain(self, *, when: datetime | None = None) -> None:
+        self.state.set_datetime("similarity_drain_next_at", when or utcnow())
+        self.session.commit()
+
+    def similarity_drain_next_at(self) -> datetime | None:
+        return self.state.get_datetime("similarity_drain_next_at")
+
+    def similarity_drain_progress(self) -> dict[str, Any]:
+        return self.state.get("similarity_drain_progress") or {}

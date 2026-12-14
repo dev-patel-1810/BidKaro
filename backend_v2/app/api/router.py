@@ -7,6 +7,7 @@ from app.api.routes import (
     health,
     jobs,
     requirements,
+    review,
     tender_documents,
     tenders,
     workflow,
@@ -18,6 +19,7 @@ api_router = APIRouter()
 api_router.include_router(health.router)
 api_router.include_router(auth.router)
 api_router.include_router(company.router)
+api_router.include_router(review.router)
 api_router.include_router(jobs.router)
 api_router.include_router(tenders.router)
 api_router.include_router(tender_documents.router)

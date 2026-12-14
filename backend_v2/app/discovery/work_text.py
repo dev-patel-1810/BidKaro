@@ -27,6 +27,7 @@ manufacturer, a trader, a software firm and a consultancy alike.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
 #: Grammar words. They join a phrase but never carry work meaning.
 CONNECTORS = frozenset(
@@ -293,6 +294,282 @@ WORK_WORD_ORG = frozenset(
     }
 )
 
+#: Words that name a *process* rather than an object. They are real work
+#: verbs, but one of them alone cannot tell one kind of work from another:
+#: ``conversion`` appears in an electrical notice, a fuel-tank notice and a
+#: document-digitisation notice. They are excluded from partial matching and
+#: from being a bare core term, so a company cannot be matched by the verb it
+#: uses to describe its work.
+#:
+#: This is a different question from :data:`app.discovery.roles.SUPPORT_WORDS`,
+#: which asks "does this phrase describe delivery?". A word can be a process
+#: (never evidence alone) and still be core work inside a phrase with an object
+#: (``data conversion``). The two lists live in one module so the read path
+#: cannot hold two contradictory opinions about the same word.
+PROCESS_WORDS = frozenset(
+    {
+        "archive",
+        "archived",
+        "archives",
+        "archiving",
+        "calculate",
+        "calculated",
+        "calculating",
+        "calculation",
+        "catalog",
+        "cataloging",
+        "catalogue",
+        "catalogued",
+        "cataloguing",
+        "commission",
+        "commissioned",
+        "commissioning",
+        "construct",
+        "constructed",
+        "constructing",
+        "construction",
+        "conversion",
+        "conversions",
+        "convert",
+        "converted",
+        "converting",
+        "converts",
+        "catering",
+        "cleaning",
+        "clean",
+        "cleaned",
+        "design",
+        "designed",
+        "designing",
+        "designs",
+        "develop",
+        "developed",
+        "developing",
+        "development",
+        "develops",
+        "digitalisation",
+        "digitalization",
+        "digitisation",
+        "digitise",
+        "digitised",
+        "digitization",
+        "digitize",
+        "digitized",
+        "distribute",
+        "distributed",
+        "distribution",
+        "erect",
+        "erected",
+        "erection",
+        "execute",
+        "executed",
+        "execution",
+        "fabricate",
+        "fabricated",
+        "fabrication",
+        "generate",
+        "generated",
+        "generating",
+        "generation",
+        "handle",
+        "handled",
+        "handles",
+        "handling",
+        "housekeeping",
+        "implement",
+        "implementation",
+        "implemented",
+        "implementing",
+        "index",
+        "indexed",
+        "indexes",
+        "indexing",
+        "inspect",
+        "inspected",
+        "inspection",
+        "install",
+        "installation",
+        "installed",
+        "installing",
+        "integrate",
+        "integrated",
+        "integration",
+        "maintain",
+        "maintained",
+        "maintaining",
+        "maintenance",
+        "manage",
+        "managed",
+        "management",
+        "managing",
+        "manufacture",
+        "manufactured",
+        "manufacturing",
+        "migrate",
+        "migrated",
+        "migration",
+        "monitor",
+        "monitored",
+        "monitoring",
+        "operate",
+        "operated",
+        "operating",
+        "operation",
+        "operations",
+        "organise",
+        "organised",
+        "organises",
+        "organising",
+        "organization",
+        "organizations",
+        "organisation",
+        "organisations",
+        "organize",
+        "organized",
+        "organizes",
+        "organizing",
+        "print",
+        "printed",
+        "printing",
+        "procure",
+        "procured",
+        "procurement",
+        "process",
+        "processed",
+        "processes",
+        "processing",
+        "purchase",
+        "purchased",
+        "purchases",
+        "purchasing",
+        "recognition",
+        "recognise",
+        "recognised",
+        "recognize",
+        "recognized",
+        "renovate",
+        "renovated",
+        "renovation",
+        "repair",
+        "repaired",
+        "repairing",
+        "repairs",
+        "retrieval",
+        "retrieve",
+        "retrieved",
+        "scan",
+        "scanned",
+        "scanning",
+        "scans",
+        "service",
+        "services",
+        "solution",
+        "solutions",
+        "store",
+        "stored",
+        "storage",
+        "storing",
+        "supplied",
+        "supplies",
+        "supply",
+        "supplying",
+        "support",
+        "supported",
+        "supporting",
+        "supports",
+        "survey",
+        "surveyed",
+        "surveying",
+        "surveys",
+        "tabulate",
+        "tabulated",
+        "tabulating",
+        "tabulation",
+        "test",
+        "tested",
+        "testing",
+        "train",
+        "trained",
+        "training",
+        "transcribe",
+        "transcribed",
+        "transcription",
+        "transport",
+        "transportation",
+        "transported",
+        "upgradation",
+        "upgrade",
+        "upgraded",
+        "upgrading",
+        "verification",
+        "verified",
+        "verify",
+        "verifying",
+    }
+)
+
+#: Bare technology, document and delivery words. A phrase made only of these is
+#: recall-only: ``web pages`` may find a notice, but it cannot rank one. Kept
+#: here rather than in ``roles`` so the partial matcher and the role classifier
+#: share one definition instead of drifting apart.
+GENERIC_TERM_WORDS = frozenset(
+    {
+        "annual",
+        "app",
+        "apps",
+        "application",
+        "applications",
+        "bulk",
+        "centralised",
+        "centralized",
+        "complete",
+        "computer",
+        "computers",
+        "comprehensive",
+        "custom",
+        "data",
+        "digital",
+        "document",
+        "documents",
+        "electronic",
+        "entry",
+        "general",
+        "hardware",
+        "high",
+        "information",
+        "integrated",
+        "it",
+        "large",
+        "low",
+        "modern",
+        "monthly",
+        "new",
+        "old",
+        "online",
+        "page",
+        "pages",
+        "portal",
+        "portals",
+        "provide",
+        "providing",
+        "small",
+        "software",
+        "standard",
+        "system",
+        "systems",
+        "technical",
+        "technology",
+        "technologies",
+        "total",
+        "version",
+        "web",
+        "webpage",
+        "webpages",
+        "website",
+        "yearly",
+    }
+)
+
 #: Words that cannot tell one kind of work from another on their own. A phrase
 #: such as "document management system" is still meaningful; each of its words
 #: alone is not. They are *noise* for a partial match, never a reason to drop a
@@ -440,6 +717,18 @@ GENERIC_WORK_WORDS = frozenset(
     }
 )
 
+#: The words that can never be the *evidence* of a work match on their own.
+#:
+#: One list, one owner. Before this existed, ``roles`` and ``work_text`` each
+#: held a slightly different copy of "generic", so ``data centre`` could be a
+#: recall-only term in one module and core evidence in the other. Everything
+#: that asks "is this word specific?" reads this set, and the two role lists
+#: (``SUPPORT_WORDS`` in :mod:`app.discovery.roles`) describe a different thing
+#: — how the work is delivered — so they stay separate on purpose.
+NON_EVIDENCE_WORDS = (
+    NOISE_WORDS | GENERIC_WORK_WORDS | GENERIC_TERM_WORDS | PROCESS_WORDS
+)
+
 #: Work verbs/nouns that usually begin the actual title after a department name.
 #: This is not a list of approved work: it only tells ``Department of Technical
 #: Education Supply of computers`` where the department ends.
@@ -537,13 +826,19 @@ _ORG_TAIL_RE = re.compile(
 )
 
 
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_WHITESPACE_RE = re.compile(r"\s+")
+_FOLD_IZE_RE = re.compile(r"\b([a-z]+)iz(e|es|ed|ing|ation|ations)\b")
+_FOLD_YZE_RE = re.compile(r"\b([a-z]+)yz(e|es|ed|ing)\b")
+
+
 def normalize_text(value: str | None) -> str:
     """Lowercase words with punctuation and hyphenation flattened to spaces."""
 
     text = (value or "").lower()
     text = text.replace("&", " and ")
-    text = re.sub(r"[^a-z0-9]+", " ", text)
-    return re.sub(r"\s+", " ", text).strip()
+    text = _NON_ALNUM_RE.sub(" ", text)
+    return _WHITESPACE_RE.sub(" ", text).strip()
 
 
 def words(value: str | None) -> list[str]:
@@ -554,6 +849,7 @@ def tokens(value: str | None) -> list[str]:
     return _TOKEN_RE.findall(normalize_text(value))
 
 
+@lru_cache(maxsize=65536)
 def singular(token: str) -> str:
     """A small, deterministic singular form, enough for plural/word-order use."""
 
@@ -567,6 +863,32 @@ def singular(token: str) -> str:
     if word.endswith("s") and not word.endswith(("ss", "us", "is")):
         return word[:-1]
     return word
+
+
+@lru_cache(maxsize=65536)
+def fold_token(token: str) -> str:
+    """The comparison form of one word: plural and British/American folded.
+
+    Two spellings of the same word are the same evidence. Without this,
+    ``court digitisation`` did not match the notice "Digitization of court
+    records" — the words are identical but one letter differs — so a company
+    whose own capability is court digitisation never matched its own work, and
+    the best rung stayed empty while every shared verb sat on the bottom one.
+
+    This is for identity only. The word shown to a person is always the one
+    the source wrote.
+    """
+
+    word = singular(token)
+    word = _FOLD_IZE_RE.sub(r"\1is\2", word)
+    word = _FOLD_YZE_RE.sub(r"\1ys\2", word)
+    if word.startswith("catalogu"):
+        word = "catalog" + word[8:]
+    return word
+
+
+def folded_tokens(value: str | None) -> list[str]:
+    return [fold_token(token) for token in tokens(value)]
 
 
 def strip_brackets(value: str | None) -> str:
@@ -775,7 +1097,27 @@ def work_text(*parts: str | None) -> str:
     return " ".join(cleaned_words)
 
 
-def _spelling_variants(text: str) -> list[str]:
+def canonical_term(term: str) -> str:
+    """One identity for a phrase, so the same work is never counted twice.
+
+    ``document digitisation`` and ``document digitization`` are the same term
+    written two ways, and ``data processing`` and ``processing of data`` are
+    the same phrase in another word order. A brief can hold both spellings
+    because two human sources used them. If the matcher counted both, one
+    notice would look like two pieces of evidence and reach a higher rung than
+    it earned, so every count is keyed by this value.
+
+    The key is the sorted object/process tokens with American spellings folded
+    onto British ones. It is used for identity only, never displayed.
+    """
+
+    base = normalize_text(term)
+    if not base:
+        return ""
+    return " ".join(sorted(fold_token(token) for token in term_tokens(base)))
+
+
+def spelling_variants(text: str) -> list[str]:
     """British/American spellings that name the same work."""
 
     out = [text]
@@ -793,6 +1135,7 @@ def _spelling_variants(text: str) -> list[str]:
     return out
 
 
+@lru_cache(maxsize=8192)
 def term_variants(term: str) -> list[str]:
     """Deterministic variants of one profile term for a contains-prefilter."""
 
@@ -800,11 +1143,23 @@ def term_variants(term: str) -> list[str]:
     if not base:
         return []
     variants: list[str] = [base]
-    if not base.endswith("s"):
-        if base.endswith(("s", "x", "z", "ch", "sh")):
-            variants.append(f"{base}es")
+    # Pluralise the phrase's last word, not the whole string. ``company`` ->
+    # ``companies`` matters: the gate folds the two onto one token, so a
+    # prefilter that only searched ``companys`` would lose the row.
+    words = base.split()
+    last = words[-1]
+    if not last.endswith("s"):
+        if (
+            last.endswith("y")
+            and len(last) > 1
+            and last[-2] not in "aeiou"
+        ):
+            plural = last[:-1] + "ies"
+        elif last.endswith(("x", "z", "ch", "sh")):
+            plural = last + "es"
         else:
-            variants.append(f"{base}s")
+            plural = last + "s"
+        variants.append(" ".join(words[:-1] + [plural]))
     space_words = base.split()
     if len(space_words) == 2:
         variants.append(f"{space_words[1]} of {space_words[0]}")
@@ -815,7 +1170,7 @@ def term_variants(term: str) -> list[str]:
         )
         variants.append(plural)
     for variant in list(variants):
-        variants.extend(_spelling_variants(variant))
+        variants.extend(spelling_variants(variant))
     seen: set[str] = set()
     unique: list[str] = []
     for variant in variants:
@@ -830,6 +1185,7 @@ def contains(haystack: str, phrase: str) -> bool:
     return bool(re.search(rf"(?<![a-z0-9]){pattern}(?![a-z0-9])", haystack))
 
 
+@lru_cache(maxsize=16384)
 def term_tokens(term: str) -> list[str]:
     return [token for token in normalize_text(term).split() if token not in CONNECTORS]
 
@@ -838,10 +1194,11 @@ def _all_tokens_present(term: str, work_tokens: list[str]) -> bool:
     term_parts = term_tokens(term)
     if not term_parts:
         return False
-    work_singular = {singular(token) for token in work_tokens}
-    return all(singular(token) in work_singular for token in term_parts)
+    work_folded = {fold_token(token) for token in work_tokens}
+    return all(fold_token(token) in work_folded for token in term_parts)
 
 
+@lru_cache(maxsize=4096)
 def _acronym_expansions_for(term: str) -> list[str]:
     base = normalize_text(term)
     expansions: list[str] = []
@@ -853,33 +1210,29 @@ def _acronym_expansions_for(term: str) -> list[str]:
     return expansions
 
 
-def term_match(work: str, term: str) -> tuple[str, str | None] | None:
-    """Match one profile term against a work text.
+def term_match_prepared(
+    work_tokens: list[str],
+    work_folded: set[str],
+    term: str,
+) -> tuple[str, str | None] | None:
+    """``term_match`` with the work side already normalized.
 
-    Returns ``("full", None)`` for the whole phrase, ``("partial", word)`` when
-    only a specific word of a longer phrase is present, or ``None``. A full
-    match is phrase-or-word-order independent: ``data processing`` matches
-    ``processing of data``. A partial match never uses a noise word such as
-    ``document`` or a generic word such as ``construction``, so a road
-    contractor is not matched by every construction notice.
+    The list path matches dozens of terms against the same work text, so the
+    normalization and the folded token set are computed once and passed in.
+    This is the hot path of a page read; it must not re-normalize the notice
+    per term.
     """
 
-    text = normalize_text(work)
-    if not text:
-        return None
     term_words = term_tokens(term)
     if not term_words:
         return None
-    work_tokens = tokens(text)
 
-    # Exact variants first (including singular/plural and "B of A").
-    for variant in term_variants(term):
-        if contains(text, variant):
-            return ("full", None)
-
-    # The same phrase with its words in another order: "processing of data"
-    # for "data processing", "construction of road" for "road construction".
-    if len(term_words) >= 2 and _all_tokens_present(term, work_tokens):
+    # A full phrase is every one of its words, spelling- and plural-folded, in
+    # any order — which is exactly what the token set answers. The previous
+    # implementation also ran a compiled phrase regex first; on normalized text
+    # that matched nothing the folded token set did not, so it was pure cost in
+    # the read path's hottest loop.
+    if all(fold_token(word) in work_folded for word in term_words):
         return ("full", None)
 
     # A known acronym and its expansion are the same phrase.
@@ -887,38 +1240,81 @@ def term_match(work: str, term: str) -> tuple[str, str | None] | None:
         expansion_tokens = tokens(expansion)
         if not expansion_tokens:
             continue
-        if _all_tokens_present(expansion, work_tokens):
+        if all(fold_token(word) in work_folded for word in expansion_tokens):
             return ("full", None)
-        if _all_tokens_present(term, expansion_tokens):
+        if all(fold_token(word) in work_folded for word in term_words):
             return ("full", None)
 
     if len(term_words) < 2:
         return None
 
-    # Partial: one specific word of a multi-word phrase. Noise and generic
-    # words are excluded so the match says something about the work.
-    work_singular = {singular(token) for token in work_tokens}
-    specific = [
-        token
-        for token in term_words
-        if token not in NOISE_WORDS
-        and token not in GENERIC_WORK_WORDS
-        and token not in PLACE_WORDS
-        and token not in ORG_WORDS
-        and token not in CONNECTORS
-    ]
-    for token in specific:
-        if singular(token) in work_singular:
-            return ("partial", token)
+    # Partial: one *object noun* of a multi-word phrase. A process word
+    # (``processing``, ``conversion``) and a generic word (``document``,
+    # ``data``) are never partial evidence on their own: every company that
+    # scans something uses the verb "scanning", so a shared verb says nothing
+    # about the work. The object noun is what narrows it ("examination",
+    # "metadata", "record").
+    objects = object_tokens(term)
+    for token in objects:
+        if token in CONNECTORS:
+            continue
+        if fold_token(token) in work_folded:
+            return ("object", token)
+
+    # A phrase whose object is generic ("document digitisation", "software
+    # development") has no object noun left. Rather than miss the notice
+    # completely, its process word is the weakest overlap there is: it can make
+    # a row visible, never rank it above the bottom rung. Without this, a
+    # company whose only declared work is "document digitisation" would never
+    # see "Digitisation of court records".
+    if not objects:
+        for token in term_words:
+            if token in PROCESS_WORDS and fold_token(token) in work_folded:
+                return ("process", token)
     return None
 
 
+def term_match(work: str, term: str) -> tuple[str, str | None] | None:
+    """Match one profile term against a work text.
+
+    Returns ``("full", None)`` for the whole phrase, ``("object", word)`` when
+    the notice names one of the objects the phrase works on, ``("process",
+    word)`` when it shares only the phrase's process verb, or ``None``. A full
+    match is phrase-or-word-order independent and spelling-folded:
+    ``court digitisation`` matches ``Digitization of court records``.
+
+    The two kinds of partial are deliberately different. ``metadata`` in a
+    notice is a real narrowing of ``metadata conversion``; ``conversion`` alone
+    is shared by an electrical notice and a document notice alike, so it may
+    find a row but never lift it.
+    """
+
+    text = normalize_text(work)
+    if not text:
+        return None
+    work_tokens = tokens(text)
+    work_folded = {fold_token(token) for token in work_tokens}
+    return term_match_prepared(work_tokens, work_folded, term)
+
+
+@lru_cache(maxsize=4096)
 def meaningful_tokens(term: str) -> list[str]:
     return [
         token
         for token in term_tokens(term)
-        if token not in NOISE_WORDS
-        and token not in GENERIC_WORK_WORDS
+        if token not in NON_EVIDENCE_WORDS
         and token not in PLACE_WORDS
         and token not in ORG_WORDS
     ]
+
+
+def object_tokens(term: str) -> list[str]:
+    """The object nouns of a phrase — the words that say *what* is worked on.
+
+    A phrase's process word (``processing``, ``conversion``, ``scanning``) says
+    what is done; its object noun (``examination``, ``metadata``, ``record``)
+    says to what. Only an object noun may carry a partial match, because a
+    shared verb is shared by every company that uses it.
+    """
+
+    return meaningful_tokens(term)

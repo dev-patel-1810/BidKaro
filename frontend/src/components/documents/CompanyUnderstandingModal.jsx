@@ -84,7 +84,7 @@ function ItemShell({ item, busy, children, actions, footer }) {
  * human-confirmed item is used to compare tenders. Nothing on this screen can
  * pass an eligibility criterion: that gate stays deterministic and separate.
  */
-export function CompanyUnderstandingModal({ open, onClose, onChanged }) {
+export function CompanyUnderstandingModal({ open, onClose }) {
   const { t } = useTranslation();
   const toast = useToast();
   const [data, setData] = useState(null);
@@ -164,7 +164,6 @@ export function CompanyUnderstandingModal({ open, onClose, onChanged }) {
       });
       setEditing(null);
       setDraft({});
-      onChanged?.();
       return updated;
     } catch (err) {
       const message =

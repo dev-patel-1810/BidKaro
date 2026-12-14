@@ -25,7 +25,7 @@ Every state value in the system, defined once. An implementer who needs a new on
 | `requirement_phase` | `pre_award`, `post_award` | `requirements.phase`, `checklist_tasks.phase` |
 | `mandatory_state` | `mandatory`, `not_mandatory`, `unknown` | `requirements.mandatory_state` |
 | `job_state` | `queued`, `running`, `needs_you`, `done`, `partial`, `failed`, `cancelled` | `jobs.state` |
-| `job_kind` | `scrape_portal`, `sweep_portal`, `classify_corpus`, `fetch_documents`, `refresh_tender`, `extract_requirements`, `extract_company_document`, `judge_tender_similarity`, `snapshot_tender`, `revalidate_citations`, `send_reminders` | `jobs.kind` |
+| `job_kind` | `scrape_portal`, `sweep_portal`, `classify_corpus`, `fetch_documents`, `refresh_tender`, `extract_requirements`, `extract_company_document`, `judge_tender_similarity`, `drain_similarity`, `snapshot_tender`, `revalidate_citations`, `send_reminders` | `jobs.kind` |
 | `lane` | `browser` | `jobs.lane`, `lane_leases.name` |
 | `gate_result` | `pass`, `fail`, `unknown` | `fit_assessments.gate` |
 | `assessment_verdict` | `pass`, `fail`, `unknown` | `assessment_criteria.verdict` |
@@ -76,8 +76,9 @@ initial migration `0001_initial` and `0002_otp_payload` are the transcription.
 5. **Sources and rejected candidates are rows, not counts.**
    `discovery_candidates(id, run_id, url, kind, outcome, reason, listing_url,
    first_seen_at, last_seen_at)`; `kind ∈ source|tender_candidate`,
-   `outcome ∈ stored|rejected|unreadable|unlinked`. `GET /api/discovery/sources`
-   reads `kind='source'`.
+   `outcome ∈ stored|rejected|unreadable|unlinked`. The feed reads one listing
+   endpoint per portal, so `GET /api/discovery/sources` describes the portals
+   that actually hold tenders rather than reading `kind='source'` rows.
 6. **Cross-portal duplicates are accepted.** Add non-unique `cross_portal_key`
    (normalised reference + closing date + title hash) for "also on the state
    portal"; never auto-merge.
@@ -131,7 +132,7 @@ initial migration `0001_initial` and `0002_otp_payload` are the transcription.
     fresh email code; a code-only user must set a password before disabling
     code sign-in.
 19. **Jobs are canonical.** `/api/discovery/runs/{id}` is a thin alias for
-    `/api/jobs/{id}` filtered to `kind='scrape_portal'`; reporting rows are
+    `/api/jobs/{id}` filtered to `kind='sweep_portal'`; reporting rows are
     addressed at `/api/jobs/{id}/runs`. One id space in the UI.
 20. **Global annotation is advisory.** `PATCH /api/requirements/{id}` may set
     only `needs_review`, `rejected` or `accepted_ocr`, never `verified`, and is
@@ -349,30 +350,141 @@ Indexes: **UNIQUE `(company_document_id, normalized)`**,
 Both tables are derived from the document: deleting or reclassifying the profile
 cascades the rows away, and only confirmed rows are read by matching.
 
+### `company_briefs` (versioned, per company)
+
+The editable answer to "what should discovery treat as this company's work".
+Each save is a new row; one row per company is current, and fit reads only the
+current row (or a deterministic preview when no row exists). Projects are fit
+evidence; certifications are kept for eligibility evidence and never make a
+tender the company's kind of work.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | PK |
+| `company_id` | uuid | no | FK `companies`, `CASCADE` |
+| `version` | integer | no | starts at 1; **UNIQUE** with `company_id` |
+| `is_current` | boolean | no | default `false`; at most one true per company |
+| `source_document_id` | uuid | yes | FK `company_documents`, `SET NULL` |
+| `source_kind` | text | no | default `generated`; `generated|human|derived` |
+| `payload` | jsonb | no | default `{}`; `summary`, `core_terms`, `adjacent_terms`, `support_terms`, `generic_terms`, `projects`, `certifications`, `rules_version` |
+| `prompt_version` | text | yes | derived-brief rules version |
+| `created_by` | uuid | yes | FK `users`, `SET NULL` |
+| `created_at`, `updated_at` | timestamptz | no | |
+
+Indexes: **UNIQUE `(company_id, version)`**, `(company_id)`, and a **partial
+UNIQUE `(company_id) WHERE is_current`** so two rows can never both be current.
+Each term item is `{term, role, source, evidence?, page_index?, printed_label?}`
+when a citation exists; a human edit sets `source='human'` on a new term and
+preserves an untouched term's citation. A support/generic phrase typed into a
+stronger section is deterministically downgraded by the service before save.
+A generated brief is never allowed to overwrite a human-edited one.
+
 ### `tender_similarity_judgments` (cached, per company)
 
 One closed-label answer per company and tender: `yes`, `no` or `unsure`. It is a
-second signal on top of the rules verdict and never an eligibility answer.
+second signal on top of the rules verdict and never an eligibility answer. The
+row keeps the exact line quoted on each side so the answer can be inspected
+instead of trusted.
 
 | Column | Type | Null | Notes |
 |---|---|---|---|
 | `id` | uuid | no | PK |
 | `company_id` | uuid | no | FK, `RESTRICT` |
 | `tender_id` | uuid | no | FK, `CASCADE` |
-| `input_hash` | text | no | covers tender content hash + confirmed capability signature + rules version |
+| `input_hash` | text | no | covers tender content hash + confirmed capability signature + brief payload signature + rules version |
 | `answer` | text | no | `yes|no|unsure` |
-| `anchor_text` | text | yes | the words the model quoted from the notice |
-| `anchor_verified` | boolean | no | default `false`; true only when found in the notice |
-| `needs_confirmation` | boolean | no | default `false`; an unanchored `yes` is stored `unsure` + true |
-| `reason` | text | yes | deterministic reason written by our code |
+| `judged_title` | text | yes | the notice title the model saw |
+| `anchor_text` | text | yes | legacy tender-side quote, kept for older rows |
+| `anchor_verified` | boolean | no | default `false`; true only when the quote was found in the notice |
+| `tender_evidence` | text | yes | exact tender line the model quoted |
+| `company_evidence` | text | yes | exact company brief/document line the model quoted |
+| `match_type` | text | yes | `exact_core|semantic_core|adjacent|support_only|generic_only|no_evidence` |
+| `evidence_rank` | integer | yes | deterministic rank 1-6 from the matched company line's role |
+| `needs_confirmation` | boolean | no | default `false`; an unanchored or paraphrased `yes` is stored `unsure` + true |
+| `reason` | text | yes | bounded sentence written by our code |
 | `matched_capability_ids` | uuid[] | no | default `{}` |
 | `model`, `prompt_version`, `rules_version` | text | yes | audit trail |
+| `digest_signature` | text | yes | the learned-note decision signature the answer was produced under; a different signature makes the row stale |
 | `judged_at` | timestamptz | yes | |
 | `created_at`, `updated_at` | timestamptz | no | |
 
-Indexes: **UNIQUE `(company_id, tender_id)`**. A cached row is reused only
-while `input_hash` matches, so a capability edit or a re-published notice causes
-a fresh judgment.
+Indexes: **UNIQUE `(company_id, tender_id)`**, plus `(company_id, updated_at)` from migration `0013_similarity_drain` so the in-place update feed (`GET /api/tenders/updates`) is an indexed lookup instead of a scan. The same `(company_id, updated_at)` index is added to `company_tender_verdicts` and `company_tenders`. A cached row is reused only
+while `input_hash` matches, so a capability edit, a brief save, a learned-note
+change or a re-published notice causes a fresh judgment. The note signature is
+also read on its own by the visibility layer, so a new note re-opens rows even
+before the background re-check runs.
+
+### `company_relevance_feedback` (per company, rolling)
+
+The human signal: a save is positive, "not relevant" is negative. It is a small
+weight, never a ban, and it stops counting when it expires.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | PK |
+| `company_id` | uuid | no | FK `companies`, `CASCADE` |
+| `tender_id` | uuid | no | FK `tenders`, `CASCADE`; **UNIQUE** with `company_id` |
+| `verdict` | text | no | `relevant|not_relevant` |
+| `work_types` | text[] | no | default `{}`; classified work types at decision time |
+| `matched_terms` | text[] | no | default `{}`; profile phrases that matched, plus any phrase a reviewer typed |
+| `source` | text | no | default `save`; `save|not_relevant|review` |
+| `last_affirmed_at` | timestamptz | no | re-affirming resets this and the expiry, never stacks a second signal |
+| `expires_at` | timestamptz | no | `last_affirmed_at + FEEDBACK_EXPIRY_DAYS`; an expired row is ignored by the read path and can be purged |
+| `created_at` | timestamptz | no | first decision time; re-affirming does not move it |
+
+Indexes: **UNIQUE `(company_id, tender_id)`**, `(company_id, expires_at)`.
+
+### `company_relevance_digests` (versioned, per company)
+
+The learned note, generated from the current decisions. Versioned like the
+brief; one row per company is current. `payload` holds the prose, the decisions
+it cites, counts and the window. The signature covers the decided
+(capability term, object phrase) pairs only, so a reworded note does not stale
+an answer; each notice is checked against the pairs its own work text mentions,
+so a decision about one kind of work does not re-open an answer about another.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | PK |
+| `company_id` | uuid | no | FK `companies`, `CASCADE`; **UNIQUE** with `version` |
+| `version` | integer | no | starts at 1 |
+| `is_current` | boolean | no | default `false`; partial UNIQUE `(company_id) WHERE is_current` |
+| `source_kind` | text | no | default `generated` (there is no hand-edited kind) |
+| `payload` | jsonb | no | default `{}`; `text`, `decisions`, `counts`, `generated_at`, `window_days`, `rules_version` |
+| `prompt_version` | text | yes | `DIGEST_VERSION` |
+| `created_by` | uuid | yes | FK `users`, `SET NULL` |
+| `created_at`, `updated_at` | timestamptz | no | |
+
+### `company_digest_schedule` (one per company, migration `0015_ai_budget_digest_batch`)
+
+The batch clock for the learned note. A feedback decision increments `pending`;
+crossing `digest_batch_threshold` sets `due_at` to the next local (IST) midnight
+plus a per-company stagger, and the `generate_company_digest` job clears both
+only after a successful write. A failed write therefore retries instead of
+losing the decisions.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `company_id` | uuid | no | PK, FK `companies`, `CASCADE` |
+| `pending` | integer | no | default 0, `CHECK (pending >= 0)`; decisions not yet folded into a note |
+| `due_at` | timestamptz | yes | set when the threshold is crossed; partial index `(due_at) WHERE due_at IS NOT NULL` drives the scheduler scan |
+| `updated_at` | timestamptz | no | |
+
+### `ai_call_events` (append-only, migration `0015_ai_budget_digest_batch`)
+
+One row per provider call the budget counted, never a mutable counter. The
+service sums the current hour and the local day per company, and across all
+companies for the global key guard; a window reset is a new window, not a
+deleted row. Rows older than `SIMILARITY_BUDGET_RETENTION_DAYS` are pruned in
+small batches alongside each write.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | PK |
+| `company_id` | uuid | no | FK `companies`, `RESTRICT` (the spend is history) |
+| `kind` | text | no | the job kind that spent it: `drain_similarity` or `judge_tender_similarity` |
+| `calls` | integer | no | default 1, `CHECK (calls >= 0)`; provider calls represented by the row |
+| `occurred_at` | timestamptz | no | indexed `(company_id, occurred_at)` for the company windows and `(occurred_at)` for the global guard and the prune |
 
 ### `requirement_experience_matches` (per company)
 
@@ -461,7 +573,7 @@ work.
 - `CHECK (merged_into_tender_id IS NULL OR merged_into_tender_id <> id)`.
 - `CHECK (cycle_state IN ('active','terminated'))`.
 
-**Indexes:** `(closing_at)`, `(portal_id, published_at DESC)`, `(reference_normalised)`, `(content_hash)`, `(supersedes_tender_id)`, `(merged_into_tender_id)`, `(cross_portal_key)`.
+**Indexes:** `(closing_at)`, `(portal_id, published_at DESC)`, `(reference_normalised)`, `(content_hash)`, `(supersedes_tender_id)`, `(merged_into_tender_id)`, `(cross_portal_key)`. Migration `0011_read_path_indexes` adds partial `(created_at DESC, id DESC)` and `(closing_at)` indexes for the open-corpus order, plus `pg_trgm` GIN indexes on `work_title`, `work_type` and `location` so the read-time `ILIKE '%term%'` narrowing is a bitmap lookup instead of a sequential scan. The extension is installed defensively; without it the btree indexes still apply and only the trigram ones are skipped. Migration `0014_search_prefilter` adds a GIN full-text index over the normalized work words (`to_tsvector('simple', regexp_replace(lower(coalesce(work_title,'') || ' ' || coalesce(work_type,'') || ' ' || coalesce(location,'')), '[^a-z0-9]+', ' ', 'g'))`). The read path now asks one `to_tsquery` for any of the profile's words instead of OR-ing hundreds of ILIKEs; the expression is identical to `_search_document` in `app/repositories/corpus.py` and must stay so, or the planner cannot use the index.
 
 **Merge rule.** Upserts fill gaps and never null an existing value: every optional column is written as `COALESCE(excluded.col, tenders.col)`. This is a must-have regression test (blueprint Part 18 #26–27, guide §9).
 
@@ -932,7 +1044,7 @@ Index: `(run_id, kind, outcome)`. Rejection reasons are rows, not counts, so
 |---|---|
 | **Unique** | `users.email`, `portals.code`, `company_document_versions(company_document_id, sha256)`, `company_document_pages(company_document_version_id, page_index)`, `company_document_terms(company_document_id, normalized)`, `company_capabilities(company_document_id, normalized)`, `company_experiences(company_document_id, normalized)`, `tenders.dedupe_key`, `tenders(portal_id, portal_tender_id)` partial, `tender_locators.tender_id`, `tender_covers(tender_id, version, cover_no)`, `tender_documents(tender_id, sha256)`, `tender_documents(tender_id, document_key, version)`, `document_fetch_state.tender_id`, `document_pages(document_id, page_index)`, `requirements(document_id, page_index, excerpt_hash)` partial where `is_active`, `tender_snapshots(tender_id, captured_at)`, `changes(tender_id, from, to, field_key)` `NULLS NOT DISTINCT`, `company_tenders(company_id, tender_id)`, `evidence_matches(company_id, requirement_id)`, `company_requirement_flags(company_id, requirement_id)`, `fit_assessments(company_id, tender_id)`, `assessment_criteria(company_id, tender_id, requirement_id)` partial where `is_active`, `checklist_tasks(company_id, tender_id, requirement_id, phase)`, `reminders(company_id, key)`, `tender_similarity_judgments(company_id, tender_id)`, `requirement_experience_matches(company_id, requirement_id)`, `jobs.idempotency_key` |
 | **Cascade** | tender -> documents, pages, covers, requirements, snapshots, locator, fetch state, changes; company document -> versions; run -> discovery candidates |
-| **Restrict** | requirement -> evidence_matches, assessment_criteria, checklist_tasks; company_document_version -> evidence_matches; company -> everything |
+| **Restrict** | requirement -> evidence_matches, assessment_criteria, checklist_tasks; company_document_version -> evidence_matches; company -> everything except `company_digest_schedule` (CASCADE); `ai_call_events` -> company is RESTRICT because spend is history |
 | **Set null** | `tenders.supersedes_tender_id`, `tenders.merged_into_tender_id`, `tender_documents.supersedes_document_id`, `runs.job_id`, `challenges.job_id` on job delete is cascade (challenge is child, not history) |
 | **Partial** | portal identity, current document per `(tender_id, document_key)`, active requirement excerpt, active assessment criterion, `changes.from_snapshot_id` nullable |
 

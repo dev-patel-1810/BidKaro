@@ -256,12 +256,65 @@ match is computed at **read time**, never used as a storage filter. Two
 companies can therefore see different lists over one shared corpus, and adding a
 keyword does not require re-scraping.
 
-### Matching, with the ambiguity guard
+### Matching: four roles and seven rungs
 
-- Plain-text matching with deterministic variants: plural forms, `"B of A"` word order, etc. Every match is explained in `relevance.reasons`.
-- A **bare keyword hit alone cannot list a tender.** It needs a region match too. Otherwise `AMC` (ambiguous acronym) would pull in everything.
+The company profile is not a flat keyword list. Every declared word and every
+confirmed profile item is classified deterministically into one of four roles:
 
-Example: profile keywords include `AMC`. A tender titled *"AMC of lift at hospital"* in a different state does **not** list, because `AMC` is ambiguous and there is no region match.
+| Role | Example | Meaning |
+|---|---|---|
+| `core` | `court digitisation` | a confirmed capability or a delivered project's work family |
+| `adjacent` | `document scanning` declared but not confirmed | specific work, unconfirmed |
+| `support` | `technical support`, `document retrieval` | how the work is delivered, not the work |
+| `generic` | `technology`, `web pages`, `software` | recall only |
+
+The rungs count **brief terms**, not words in the notice:
+
+1. two or more core phrases, or one core plus one adjacent;
+2. one core phrase, or two or more adjacent phrases;
+3. one adjacent phrase plus one **object overlap**;
+4. one adjacent phrase;
+5. two or more support terms;
+6. one support term, one object overlap, or a **process-word** overlap;
+7. no usable match — hidden.
+
+Tiers 1-3 are `strong`; 4-6 are `possible` and stay visible; 7 is `hidden`
+unless `include_hidden=true`. A term repeated in the title is still one term,
+and `document digitisation` / `document digitization` / `digitization of the
+document` are one term, because the count is keyed by
+`work_text.canonical_term` (plural and British/American spellings folded).
+
+A multi-word term matches **fully** only when all its words are present, in any
+order and in either spelling: `court digitisation` matches *"Digitization of
+court records"*, and `examination processing` matches *"processing of
+examination answer sheets"*. One shared word is never a full match. It is an
+**object overlap** when the word is an object noun (`metadata` for `metadata
+conversion`), and a **process overlap** when it is only the verb
+(`conversion`): an electrical notice, a printing notice and a document notice
+all say "conversion", so a verb may find a notice and may not rank it. A
+process overlap therefore reaches rung 6 at most, while an object overlap can
+lift one adjacent phrase to rung 3.
+
+A bare process word is not core work at all. `processing`, `handling`,
+`conversion`, `scanning` and `digitisation` are moved to recall-only at read
+time (so an old brief cannot rank every notice that says "processing"), and the
+brief editor refuses to save one as core/adjacent, naming the fix ("add the
+object it works on, e.g. `data processing`").
+
+The region is a **tie-break and a reason**, never a rung: two rows on the same
+rung are ordered by region, and a nearby notice is not more the company's work
+because it is nearby. The score is only a band inside a rung (capped at 95),
+not a second ladder. There is deliberately no corpus-rarity pass in the read
+path: it never promoted a rung, and sampling titles paid a corpus scan on every
+page request. A place, authority or organisation chain is never work evidence.
+
+Example: a profile keyword `AMC` is generic, so a notice titled *"AMC of lift at
+hospital"* in a different state is hidden, not listed. A confirmed capability
+`court digitisation` matched by *"Digitization of court records"* is a full core
+phrase at tier 2; with a second core phrase it reaches tier 1.
+
+"Not relevant" feedback demotes the matched terms (`0.15` each, clamped to tiers
+4-6). It never bans a tender, and repeats of the same term do not stack.
 
 ### Date reading — the trap
 
@@ -373,7 +426,7 @@ So the rule is not "run at midnight". It is:
 Stored fact: `last_completed_run_at` - **global**, because the corpus is global.
 It is not per company: a run that fetched the news once has served every company.
 The scheduler is a job producer; the run itself is a `jobs` row of kind
-`scrape_portal`, and the canonical run resource is that job.
+`sweep_portal`, and the canonical run resource is that job.
 
 - Compare against an hour *elapsed*, not against a wall clock: "it's 9am, not midnight" must not block an overdue run.
 - Update it on **completion**, not on start, or one failed run buys 24 more hours of nothing.
@@ -448,7 +501,7 @@ Two possible designs:
 | Who submits | The human, natively | The software fills the portal's own form, once |
 | Fragility | The browser does it correctly | The browser still does it; the code only sets one field and clicks the portal's Submit |
 | Session certainty | Highest | Highest — the answer is submitted in the same browser session that requested the file |
-| Requirement | Headed browser, window raised | Headed browser, window stays minimized |
+| Requirement | Headed browser, window raised | Headed browser, window visible by default; `BLUR_SWEEP_SCREEN=true` minimizes and covers it |
 
 The relay is chosen because the run can keep its window minimized and covered (a person does not have to hunt for a window mid-run), the two pictures tell the user exactly what they are answering, and the submit still happens in the portal's own page. It changes no domain rule: a **human** reads the characters and supplies them; the software never invents, guesses or solves a challenge, and it keeps no copy of the answer.
 
@@ -460,7 +513,7 @@ Non-negotiables for this design:
 - **Release the worker, keep the session.** A `needs_you` job returns its worker thread to the pool but holds the browser session under a bounded lease (`AGENT_CHALLENGE_WAIT_SECONDS`, default 600). The lane row is marked `reserved_for_challenge`, so other browser jobs queue while non-browser jobs continue.
 - **The software never solves a challenge; a human supplies the answer.** `POST /api/jobs/{id}/challenge/answer` carries that answer into the portal's own form once and drops it: there is no answer column, log line, metric or echo, and `POST /api/jobs/{id}/challenge` remains the signal-only path. A rejected answer keeps the same file request pending and shows the portal's *new* picture (bounded retries per link); a portal that never accepts one is reported instead of looped on. The same relay resumes a parked walk: the walk keeps its browser session, restarts from the directory after the answer, and reports a second challenge instead of parking again. An unattended headless run reports the block instead of parking because nobody is there to answer it.
 - **A closed window is a partial, not a retry.** If the human closes the portal window, the session is gone and the page cannot come back. The job records `partial` with one clear note ("the window was closed… start it again"), closes the challenge and does not retry automatically; a driver that swallowed the closed-target error still marks itself lost, so the note never turns into a per-file error. An answered challenge restarts the attempt budget, because a handoff is progress, not a failure.
-- **The window works minimized and covered.** While the software reads the portal the window sits in the taskbar (CDP `windowState: minimized`; a browser with no window falls back to a small 480×360 window) and its content is blurred by the page itself (a CSS `backdrop-filter` cover with a moving sheen, re-applied on every navigation). `reveal` restores it only for a human-driven walk; a fetch challenge never calls it, because the captcha is answered in the app and the screenshot is taken while the window is minimized (verified not blank). The cover is drawn by pseudo-elements, not by a DOM node: it cannot appear in the page text the extractor reads, and clicks pass through it. A minimized window still takes clicks, typing and navigation, so the walk keeps working while it is in the taskbar. The challenge panel shows the captcha picture, the full page screenshot, the answer box and a note that the answer is carried into the portal once and never saved; a rejected answer refreshes the picture.
+- **The window can work minimized and covered.** With `BLUR_SWEEP_SCREEN=true` the window sits in the taskbar (CDP `windowState: minimized`; a browser with no window falls back to a small 480×360 window) and its content is blurred by the page itself (a CSS `backdrop-filter` cover with a moving sheen, re-applied on every navigation). `reveal` restores it only for a human-driven walk; a fetch challenge never calls it, because the captcha is answered in the app and the screenshot is taken from wherever the window is (verified not blank while minimized). The cover is drawn by pseudo-elements, not by a DOM node: it cannot appear in the page text the extractor reads, and clicks pass through it. A minimized window still takes clicks, typing and navigation, so the walk keeps working while it is in the taskbar. The challenge panel shows the captcha picture, the full page screenshot, the answer box and a note that the answer is carried into the portal once and never saved; a rejected answer refreshes the picture. **As built**, the only browser left is the document fetch, and hiding it is now a choice: `BLUR_SWEEP_SCREEN` defaults to **false**, so `driver.watch()` raises the window and leaves it uncovered while the files are pulled (a fetch has to look like work, not like a hung app); `true` restores the minimized-and-covered mode above. The listing sweep and the detail pass open no window at all.
 - **Expiry is honest.** If the lease runs out, the session is dropped and the job records `partial` with "file request expired"; it does not pretend the file arrived.
 - **Never auto-submit, never loop** on a second captcha: park again with the portal's new picture while the retry budget lasts, then report it.
 - **Cancel stops the work, not just the UI.** `POST /api/jobs/{id}/cancel` (and the discovery run cancel) sets the job cancelled, expires its open challenge and closes its browser session. A running walk or fetch sees the cancellation at its next heartbeat (`JobCancelled`) and stops; a parked job is closed at once.
@@ -696,35 +749,74 @@ Both carry `page_index` (1-based, the same numbering the corpus uses),
 against that page before storing it, so an invented item is dropped rather than
 shown. A company-name line is never a capability.
 
-**Only confirmed rows are used.** A proposed item is shown on the Documents
-page with its citation and waits; a rejected item stays stored so the human can
-change their mind, and is never used. This is the same rule as evidence: the
-model may propose, the person decides.
+**Only confirmed rows are used for a capability claim.** A proposed item is
+shown on the Documents page with its citation and waits; a rejected item stays
+stored so the human can change their mind, and is never used. This is the same
+rule as evidence: the model may propose, the person decides. The company brief
+(5.13) may also carry a declared **adjacent** term that is not confirmed from a
+document; it can be compared, but it ranks below a core capability and is never
+presented as one.
 
 ### The closed-label judge
 
-For the ambiguous residue the rules gate cannot separate, a capability list is
-sent to the model with the notice's own work description, and the model may
-answer **only** `yes`, `no` or `unsure` — is this the same family of work? No
-score, no reasoning essay, no eligibility call, no new capability, no invented
-requirement.
+The background pass judges **Pile A** — the rows the gate shows but is not sure
+about (`bucket in strong/possible`, `tier 3..6`, still open). A tier-1/2 row is
+already a whole core phrase, so asking would spend a token to agree; a
+rules-hidden row is **Pile B** and is judged only when a human asks for it. Each
+tender is sent **without its tier, score or bucket**, together with the four
+brief role groups and the exact company lines, which are sent once per batch
+rather than repeated inside every tender block. The model may answer only `yes`,
+`no` or `not_sure` — is this the same family of work? No score, no reasoning
+essay, no eligibility call, no new capability, no invented requirement.
 
-Two guards make the answer safe to show:
+Each answer carries the notice `title`, an exact `tender_evidence` line, an
+exact `company_evidence` line, a `match_type` and one short reason. Both quotes
+are checked against the stored lines; a missing side is a valid `no_evidence`
+answer. The model cannot invent a quote, and it is never asked to rank the
+tender. `no` is the normal answer for a notice that only shares a word such as
+`document` or `maintenance` with the brief; `not_sure` is reserved for a notice
+that does not state what the work is, because a soft no leaves a false positive
+in the list.
 
-- **The anchor rule.** A `yes` counts only when the words the model quotes as
-  its anchor are found in the notice's own work description. An unanchored
-  `yes` is stored `unsure` with `needs_confirmation` and displayed as
-  "AI suggested — confirm". The model's word alone is never the evidence.
-- **A `no` only demotes.** It subtracts `0.10` from the fit and appends a
-  reason; it never hides, deletes or dismisses the tender. A verified `yes`
-  adds `0.10`. Both are applied on the **read path** on top of the cached rules
-  verdict, so the verdict cache stays rules-only and the comparison cannot
-  alter an eligibility answer.
+Three guards make the answer safe to show:
 
-Judgments are cached per company/tender by an input hash covering the tender's
-content hash, the confirmed capability signature and the rules version. A
-repeat read does not re-ask; a capability edit or a re-published notice does.
-The stored row keeps the model and prompt version, so an answer can be audited
+- **The quote rule.** A `yes` counts only when both quoted lines are found in
+  the stored tender and company evidence. An unanchored or paraphrased `yes` is
+  stored `unsure` with `needs_confirmation` and displayed as "AI suggested —
+  confirm". The model's word alone is never the evidence.
+- **The role rule.** The ranking effect is deterministic and comes from the
+  matched company line's role, not from model confidence: `exact_core` -> tier
+  1, `semantic_core` -> 2, `adjacent` -> 4, `support_only` -> 6, `generic_only`
+  -> 6. A `not_sure` answer strips a strong badge (the row drops to tier 4), and
+  an unjudged row stays visible as `pending`.
+- **A `no` hides, but a contradiction parks.** A current, unambiguous `no`
+  removes the row from the default list (`ai_state = hidden`) and never deletes
+  it: `include_hidden=true` brings it back with the answer. When the same `no`
+  contradicts a whole multi-word core phrase the rules matched, or contradicts
+  the company's own saved/"relevant" decision, the row is `parked` instead —
+  visible, waiting for a human — because a model must not overrule the
+  company's own confirmed work or its own answer silently.
+
+The five states are computed on the **read path** from the rules verdict plus
+the stored answer, so the verdict cache stays rules-only and the comparison
+cannot alter an eligibility answer:
+
+| State | Meaning | Visible? |
+|---|---|---|
+| `not_needed` | a tier-1/2 core phrase already decided it | yes |
+| `pending` | waiting for a check, or the model could not tell | yes, as possible |
+| `kept` | an anchored `yes`; the role sets the rung | yes |
+| `hidden` | a current, unambiguous `no` | only with `include_hidden` |
+| `parked` | a `no` against a whole core phrase or a saved decision | yes, for review |
+
+A stored answer is a cache, not a fact. `judgment_is_current` requires its
+`prompt_version` to equal `SIMILARITY_VERSION`, so a new prompt, a new ladder or
+a new feedback digest re-opens the rows an older answer hid. Judgments are
+cached per company/tender by an input hash covering the tender's content hash,
+the confirmed capability signature, the brief payload signature, the digest
+signature and the rules version. A repeat read does not re-ask; a brief edit, a
+capability edit, a new digest or a re-published notice does. The stored row keeps
+the model, prompt version and both quoted lines, so an answer can be audited
 back to the inputs that produced it.
 
 ### Requirement coverage
@@ -755,6 +847,154 @@ Migration `0008_company_understanding` adds `company_capabilities`,
 `requirement_experience_matches`, the `understanding_*` columns on
 `company_documents`, and the `judge_tender_similarity` job kind.
 
+## 5.13 The company brief — editable, versioned, cited **[BUILT]**
+
+The PDF reader answers *what does the company's document say*. The brief answers
+*what should discovery treat as this company's work*, in the company's own
+words. It is the only company-side text the AI judge is given, and it is
+deliberately separate from eligibility.
+
+| Group | Source | Can rank? |
+|---|---|---|
+| `core` | a confirmed capability or a project's work family | yes, strongest |
+| `adjacent` | a specific service/sector declared in the profile, not confirmed from a document | yes, below core |
+| `support` | delivery words (`technical support`, `document retrieval`, `version control`) | never as core |
+| `generic` | recall words (`technology`, `web pages`, `software`) | recall only |
+
+Projects are the strongest fit evidence. Certifications are kept for
+eligibility evidence and never make a tender the company's kind of work. A term
+keeps its page, printed label and verbatim line when it came from a document, so
+the two-sided evidence panel can quote it exactly.
+
+A human edit is a **new version**, never an in-place change: a past judgment
+still names the words it used. The current version is the only one fit reads.
+The service deterministically downgrades a support/generic phrase typed into a
+stronger section, so a person cannot accidentally promote `technology` to core
+work. A generated brief is refreshed after a capability/experience confirmation
+or after an `about_company` document is deleted; a human-edited brief is never
+overwritten. The Documents page has an editor for the summary and the four
+groups, a version history with "make current", and read-only project and
+certification lists with their citations.
+
+Migration `0010_company_brief` adds `company_briefs` and the evidence columns on
+`tender_similarity_judgments` (`judged_title`, `tender_evidence`,
+`company_evidence`, `match_type`, `evidence_rank`).
+
+### Measuring ranking quality
+
+`scripts/benchmark_relevance.py` runs the deterministic rules layer over
+`tests/fixtures/relevance_benchmark.json` and reports precision@10, precision@20,
+nDCG@20, top-20 mean grade and strong share, false positives that were listed,
+and relevant rows the gate hid. The fixture is synthetic and clearly labelled;
+it is never seeded into a database. It exists so a later tweak cannot quietly
+trade precision for recall (or the reverse) without the numbers moving. The
+AI adjustment is deliberately outside the benchmark: it needs a model key and
+may only re-rank evidence the rules already surfaced.
+
+## 5.14 The learned note and the internal review surface **[BUILT]**
+
+A decision a human makes — save, "not relevant", or a review verdict — is kept
+as a small weight, never a ban. Three rules keep that from becoming an
+unaccountable filter:
+
+* **It expires.** A decision counts only inside a rolling window
+  (`FEEDBACK_EXPIRY_DAYS`, default 182). Re-affirming the same kind of work
+  resets the clock instead of stacking a second signal. An expired row is
+  ignored by the read path and can be purged on demand; expiry changes no
+  answer, because the read path already stopped using it.
+* **One switch.** `FEEDBACK_ENABLED=false` stops both collecting and using
+  decisions, so turning the feature back on cannot silently replay decisions a
+  customer believes are gone.
+* **It is written down.** `company_relevance_digests` stores a versioned prose
+  note generated from the current decisions — one sentence per decision, citing
+  the notice title, the phrase that matched and the date, plus the repeated
+  phrases read together. It is generated, never hand-edited, and its signature
+  covers the decided (capability term, object phrase) pairs, not the wording:
+  rewording does not invalidate a stored AI answer. The signature is **scoped to
+  each notice**, so only the pairs that notice's own work text mentions are in
+  its key; a decision about CCTV does not re-open an answer about road
+  resurfacing, and a notice that references no decided phrase keeps the empty
+  signature.
+
+The note is a cache input. `tender_similarity_judgments.digest_signature`
+records the note an answer was produced under, and `judgment_is_current` treats
+a different scoped signature as stale, so a note that changes a pair re-opens
+only the rows that pair can affect. Regenerating the note returns how many
+answers that re-opened.
+
+**The note is rewritten in batches, not on every click.** A feedback decision
+increments `company_digest_schedule.pending`; once it reaches
+`DIGEST_BATCH_THRESHOLD` (25) the service sets `due_at` to the next local (IST)
+midnight plus a per-company stagger, and the `generate_company_digest` job writes
+the note. The counter is reset only after a successful write, so a failed run
+retries rather than losing the decisions. The company's own "regenerate" action
+stays available and immediate.
+
+**The re-check is a server-side drain, not a browser timer.** The durable
+`drain_similarity` job walks the visible ambiguous rows (rules bucket `strong`
+or `possible`, tier 3-6, still open) and asks the closed-label comparison only
+about rows whose cached answer is stale. It never re-asks a current `unsure`,
+never asks about a rules-hidden tier 7 (that pile is on demand through
+`POST /api/discovery/similarity`), and never asks about a closed, dismissed or
+terminated notice. One active drain or judge job at a time, enforced by the
+session-level advisory lock `bidkaro_similarity_ai`; the scheduler enqueues it
+only when `similarity_drain_due`, with a 30-second floor between cycles
+(`similarity_drain_interval_seconds`), a longer idle interval when nothing is
+left (`similarity_drain_idle_seconds`) and a `Retry-After`-style pause when the
+provider is rate-limited (`similarity_drain_backoff_seconds`). The limiter is
+global because the provider quota belongs to the API key, not the company. A
+per-company **call budget** sits in front of the drain: one append-only
+`ai_call_events` row per provider call, summed over the current hour and the
+local day, with a smaller global guard because the key is shared. The effective
+allowance is the smaller of the two; both windows reset at the top of the hour
+and at local midnight with no rollover. A paused drain writes no answer, does not
+burn a retry, and is rescheduled at the reset that lifted the limit; the review
+status reports how many calls remain and which limit paused it. A human's manual
+comparison is never blocked, but it is counted. Progress and the last queue
+snapshot are stored in `app_state.similarity_drain_progress`;
+`GET /api/discovery/review` exposes it and the page shows a "review running"
+indicator without polling any model.
+
+**A page never reloads to show a drain result.** `GET /api/tenders/updates`
+returns the rows whose AI answer, rules verdict or saved/dismissed/bidding state
+moved after a cursor, plus the ids that left the view. Discover and My Tenders
+patch their own cards by id, fade out a removed card and update the AI badge in
+place; a poll is a `(company_id, updated_at)` lookup on three indexed tables and
+an evaluation of only the changed ids. The list response carries `server_time`
+as the first cursor, so a change between the read and the first poll is not
+lost; a boundary re-sends a row rather than skipping it.
+
+The **review surface** is a development tool, not a customer page. It is behind
+`FEATURES_REVIEW` (off by default; every route answers 404 when off), has no
+navigation link, and is deleted from a shipped build. It has four questions:
+
+| View | The question it asks |
+|---|---|
+| Rejected by rules | The notice mentions one of the company's own words and the gate still said no. A real false negative looks like this. |
+| Rejected by AI | The rules showed the notice and the comparison read a different line of work. |
+| Waiting for a check | Visible, but unjudged, unsure, or parked because the answer contradicted a whole core phrase or a saved decision. |
+| Whole-corpus audit | Classify every open notice and show what the prefilter, the gate and the AI each remove, with the two invariants (`prefilter_lost == 0`, `hidden_with_ai_yes == 0`) stated as proofs. |
+
+The only corrective action that teaches the matcher is **"relevant because …"**:
+the reviewer names the phrase the notice uses and the brief is missing. The API
+refuses a phrase that does not appear in the notice's own work text (400, with
+the reason), because an invented phrase would match notices the company never
+saw. An accepted phrase is added as *adjacent* declared work — a new brief
+version — never as a confirmed core capability, so one added phrase cannot
+outrank the evidence ladder. A dismissal is the same two facts the list's "not
+relevant" button records: the row is dismissed and the decision is recorded,
+with the phrase the reviewer typed (never an AI suggestion presented as the
+human's words).
+
+Migration `0012_feedback_digest` adds the expiry/source columns on
+`company_relevance_feedback`, the `company_relevance_digests` table and
+`tender_similarity_judgments.digest_signature`. Migration
+`0013_similarity_drain` accepts the `drain_similarity` job kind and adds the
+`(company_id, updated_at)` indexes the in-place update feed reads on
+`tender_similarity_judgments`, `company_tender_verdicts` and `company_tenders`.
+Migration `0015_ai_budget_digest_batch` adds `ai_call_events` and
+`company_digest_schedule` and accepts the `generate_company_digest` job kind.
+
 ---
 
 # Part 6 — Data model
@@ -771,6 +1011,20 @@ Two different kinds of fact live in this system, and they must not share a table
 the same notice serves every company; relevance decides only what that company
 sees. `last_completed_run_at` is global for the same reason: one crawl serves
 all tenants.
+
+The read path is bounded even though the gate runs per company. The SQL
+prefilter is a superset of the gate, never the gate itself: every profile word
+(and its folded/plural spelling) becomes a prefix term in one
+`to_tsquery('simple', ...)` over a normalized work-text expression, and
+migration `0014_search_prefilter` indexes that expression with GIN. A profile
+with a hundred terms is therefore one indexed query, not hundreds of `ILIKE`
+conditions and a sequential scan. The rules classifier then runs once per
+candidate, matching a full phrase by its folded token set and reading the
+company's role groups from a cache keyed by profile content. Stored verdicts
+still short-circuit the classifier when their input hash matches; a profile,
+feedback or notice change makes them stale, and the background pass rewrites
+them. The AI is never called on the request path, and a page only asks for the
+similarity evidence of the rows it shows.
 
 **Why.** Two companies scraping the same portal would otherwise produce two copies of the same public tender, two document sets, and (later) two embedding sets. That is the redundancy that actually costs money and time. With a global corpus, a document is **fetched once, parsed once, and cited many times**.
 
@@ -1712,12 +1966,14 @@ The rewrite order. Each stage is shippable on its own, and each has a test that 
 | **J. Document fetch** | Visible captcha window, per-file gating, partial states, cover-named gaps | Kill the app during a captcha wait → the job resumes; "4 of 5, cover 3 missing" is displayed honestly |
 | **K. Schedule** | 24h + catch-up, refresh-now | The 4–8 ceiling is explained by configuration on screen, not by mystery |
 
-**Status:** Stages A-F, I, J and K are built in `backend_v2` and covered by 70
-tests. Stages G/H remain deferred with §5.11. Stage I adds the visible-window
-challenge handoff to the portal walk; Stage J adds the global document fetch,
-the visible-browser captcha handoff and the cover-table gap report; Stage K adds
-the per-tender source recheck (`POST /api/tenders/{id}/refresh`), while the 24h
-catch-up and refresh-now path share the same `scrape_portal` job.
+**Status:** Stages A-F, I, J and K are built in `backend_v2` and covered by the
+test suite. Stages G/H remain deferred with §5.11. Stage I reads the portal's own
+JSON feed (a cookie-minted session, a paged listing, a one-shot detail read) and
+parks a manual sweep for the portal's captcha picture; Stage J adds the global
+document fetch, the visible-browser captcha handoff and the cover-table gap
+report; Stage K adds the per-tender source recheck
+(`POST /api/tenders/{id}/refresh`), while the 24h catch-up and refresh-now path
+share the same `sweep_portal` job.
 
 **Order rationale:** C before I, because a scraper without a durable job queue will be rebuilt; I before J, because the locator is what lets a fetch happen days later; F before I, because corrigenda lineage must exist before the walk starts producing amendments.
 

@@ -110,6 +110,45 @@ class SimilarityAI:
         }
 
 
+class EvidenceAI:
+    """A fake that answers with the new two-sided evidence fields."""
+
+    model = "fake-evidence"
+    configured = True
+
+    def __init__(
+        self,
+        *,
+        answer: str,
+        tender_evidence: str,
+        company_evidence: str,
+        match_type: str = "exact_core",
+        reason: str = "The notice and the brief describe the same work.",
+    ) -> None:
+        self.answer = answer
+        self.tender_evidence = tender_evidence
+        self.company_evidence = company_evidence
+        self.match_type = match_type
+        self.reason = reason
+
+    def complete_json(self, *, system: str, user: str) -> dict:
+        ids = re.findall(r"tender_id: ([0-9a-f-]{36})", user)
+        return {
+            "judgments": [
+                {
+                    "tender_id": tender_id,
+                    "title": "Digitisation of court records",
+                    "answer": self.answer,
+                    "tender_evidence": self.tender_evidence,
+                    "company_evidence": self.company_evidence,
+                    "match_type": self.match_type,
+                    "reason": self.reason,
+                }
+                for tender_id in ids
+            ]
+        }
+
+
 def _upload_profile(client, headers) -> dict:
     response = client.post(
         "/api/company/documents",
@@ -338,7 +377,9 @@ def test_an_unanchored_yes_is_a_suggestion_not_a_match(client, fake_email):
     assert similarity["anchor_verified"] is False
 
 
-def test_a_no_demotes_but_never_hides_the_tender(client, fake_email):
+def test_a_no_against_a_core_phrase_parks_the_tender_for_a_human(
+    client, fake_email
+):
     headers, _document, understanding = _confirmed_company(
         client, fake_email, email="demote@example.com"
     )
@@ -351,6 +392,7 @@ def test_a_no_demotes_but_never_hides_the_tender(client, fake_email):
     )
     score_before = before_row["relevance"]["match_score"]
     tier_before = before_row["relevance"]["tier"]
+    # One confirmed core phrase is rung 2: real evidence, below two phrases.
     assert tier_before == 2
 
     app.dependency_overrides[get_ai_provider] = lambda: SimilarityAI(
@@ -370,10 +412,14 @@ def test_a_no_demotes_but_never_hides_the_tender(client, fake_email):
         item for item in after.json()["items"] if item["id"] == tender["id"]
     )
     assert row["similarity"]["answer"] == "no"
-    assert row["relevance"]["tier"] == 6
-    assert row["relevance"]["bucket"] == "possible"
-    assert row["relevance"]["match_score"] < score_before
-    assert 0.40 <= row["relevance"]["match_score"] <= 0.48
+    # A "no" against a whole core phrase is a contradiction only a human can
+    # settle: the row stays visible, marked parked, and keeps its rung.
+    assert row["relevance"]["ai_state"] == "parked"
+    assert row["relevance"]["tier"] == tier_before
+    assert row["relevance"]["bucket"] == "strong"
+    assert row["relevance"]["match_score"] == score_before
+    assert after.json()["ai"]["parked"] == 1
+    assert after.json()["ai"]["hidden"] == 0
 
 
 class MappingAI:
@@ -560,3 +606,108 @@ def test_batch_similarity_enqueues_one_job_for_the_visible_tenders(
     assert again.json()["created"] is False
     assert again.json()["job"]["id"] == body["job"]["id"]
 
+
+def test_evidence_aware_judgment_stores_both_exact_lines(client, fake_email):
+    headers, _document, _understanding = _confirmed_company(
+        client, fake_email, email="evidence@example.com"
+    )
+    tender, _document_id = _tender(client, headers)
+
+    app.dependency_overrides[get_ai_provider] = lambda: EvidenceAI(
+        answer="yes",
+        tender_evidence="Digitisation of court records",
+        company_evidence=CAPABILITY_QUOTE,
+        match_type="exact_core",
+    )
+    response = client.post(
+        f"/api/tenders/{tender['id']}/similarity", headers=headers
+    )
+    assert response.status_code == 200, response.text
+    similarity = response.json()["similarity"]
+
+    assert similarity["answer"] == "yes"
+    assert similarity["title"] == "Digitisation of court records"
+    assert similarity["tender_evidence"] == "Digitisation of court records"
+    assert similarity["company_evidence"] == CAPABILITY_QUOTE
+    # The model's match_type is advice; the stored type comes from the role of
+    # the company line it actually quoted.
+    assert similarity["match_type"] == "exact_core"
+    assert similarity["evidence_rank"] == 1
+    assert similarity["needs_confirmation"] is False
+
+    listed = client.get("/api/tenders?sort=match_desc", headers=headers)
+    item = next(row for row in listed.json()["items"] if row["id"] == tender["id"])
+    assert item["similarity"]["company_evidence"] == CAPABILITY_QUOTE
+    assert item["relevance"]["tier"] == 1
+    assert item["relevance"]["bucket"] == "strong"
+
+
+def test_a_paraphrased_company_quote_is_not_evidence(client, fake_email):
+    headers, _document, _understanding = _confirmed_company(
+        client, fake_email, email="paraphrase@example.com"
+    )
+    tender, _document_id = _tender(client, headers)
+
+    app.dependency_overrides[get_ai_provider] = lambda: EvidenceAI(
+        answer="yes",
+        tender_evidence="Digitisation of court records",
+        company_evidence="We scan court papers.",
+        match_type="exact_core",
+    )
+    response = client.post(
+        f"/api/tenders/{tender['id']}/similarity", headers=headers
+    )
+    assert response.status_code == 200, response.text
+    similarity = response.json()["similarity"]
+
+    assert similarity["answer"] == "unsure"
+    assert similarity["needs_confirmation"] is True
+    assert similarity["company_evidence"] is None
+    assert similarity["match_type"] == "no_evidence"
+    assert similarity["evidence_rank"] == 6
+
+
+def test_a_support_only_yes_stays_in_the_possible_band(client, fake_email):
+    headers, _document, _understanding = _confirmed_company(
+        client, fake_email, email="support-only@example.com"
+    )
+    saved = client.post(
+        "/api/company/brief",
+        headers=headers,
+        json={
+            "payload": {
+                "support_terms": [
+                    {
+                        "term": "technical support",
+                        "evidence": "Our team provides technical support for the portal.",
+                    }
+                ],
+                "adjacent_terms": [{"term": "document digitisation"}],
+            }
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    tender, _document_id = _tender(
+        client, headers, title="Annual technical support for the portal"
+    )
+
+    app.dependency_overrides[get_ai_provider] = lambda: EvidenceAI(
+        answer="yes",
+        tender_evidence="Annual technical support for the portal",
+        company_evidence="Our team provides technical support for the portal.",
+        match_type="support_only",
+    )
+    response = client.post(
+        f"/api/tenders/{tender['id']}/similarity", headers=headers
+    )
+    assert response.status_code == 200, response.text
+    similarity = response.json()["similarity"]
+
+    assert similarity["answer"] == "yes"
+    assert similarity["match_type"] == "support_only"
+    assert similarity["evidence_rank"] == 4
+
+    listed = client.get("/api/tenders?sort=match_desc", headers=headers)
+    item = next(row for row in listed.json()["items"] if row["id"] == tender["id"])
+    assert item["relevance"]["tier"] == 6
+    assert item["relevance"]["bucket"] == "possible"

@@ -3,9 +3,14 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timedelta, timezone
 
+from sqlalchemy import select
+
 from app.core.db import SessionLocal
 from app.discovery.relevance import profile_is_complete, tender_matches_company
+from app.models.identity import Company
 from app.repositories.corpus import TenderRepository
+from app.repositories.understanding import SimilarityRepository
+from app.services.similarity import SIMILARITY_VERSION
 from tests.helpers import auth_header, verify
 
 #: Relative to the real clock so the closed-tender filter never turns a fixture
@@ -367,3 +372,108 @@ def test_removing_a_save_keeps_a_bid_in_preparation(client, fake_email):
     assert removed.json()["bidding"] is True
     # A bid is work in progress; only the bookmark went away.
     assert _ids(client.get("/api/tenders?mine=true", headers=headers)) == [tender]
+
+def test_a_current_ai_no_hides_the_row_and_the_counter_says_so(client, fake_email):
+    headers = _road_company(client, fake_email, email="aihide@example.com")
+    rejected = _tender(title="Road resurfacing of NH-48")
+    other = _tender(title="Road widening of NH-48")
+
+    with SessionLocal() as session:
+        company = session.scalars(select(Company)).one()
+        SimilarityRepository(session).upsert(
+            company_id=company.id,
+            tender_id=uuid.UUID(rejected),
+            values={
+                "input_hash": "test",
+                "answer": "no",
+                "match_type": "no_evidence",
+                "prompt_version": SIMILARITY_VERSION,
+                "rules_version": SIMILARITY_VERSION,
+                "judged_at": NOW,
+            },
+        )
+        session.commit()
+
+    listed = client.get("/api/tenders", headers=headers)
+    assert _ids(listed) == [other]
+    # The unjudged row is pending, never hidden, and the counter says both.
+    assert listed.json()["ai"]["pending"] == 1
+    assert listed.json()["ai"]["hidden"] == 1
+    assert listed.json()["items"][0]["relevance"]["ai_state"] == "pending"
+
+    everything = client.get("/api/tenders?include_hidden=true", headers=headers)
+    assert set(_ids(everything)) == {rejected, other}
+    by_id = {item["id"]: item for item in everything.json()["items"]}
+    assert by_id[rejected]["relevance"]["ai_state"] == "hidden"
+    assert by_id[rejected]["relevance"]["bucket"] == "hidden"
+    assert by_id[other]["relevance"]["ai_state"] == "pending"
+
+
+def test_a_settled_could_not_tell_is_counted_apart_from_the_queue(
+    client, fake_email
+):
+    # The drain never re-asks a current "unsure", so counting it as "waiting"
+    # made the badge promise work that was not coming. It has its own number.
+    headers = _road_company(client, fake_email, email="aiunsure@example.com")
+    tender = _tender(title="Road resurfacing of NH-48")
+
+    with SessionLocal() as session:
+        company = session.scalars(select(Company)).one()
+        SimilarityRepository(session).upsert(
+            company_id=company.id,
+            tender_id=uuid.UUID(tender),
+            values={
+                "input_hash": "test",
+                "answer": "unsure",
+                "match_type": "no_evidence",
+                "prompt_version": SIMILARITY_VERSION,
+                "rules_version": SIMILARITY_VERSION,
+                "judged_at": NOW,
+            },
+        )
+        session.commit()
+
+    listed = client.get("/api/tenders", headers=headers)
+    assert listed.json()["ai"]["unsure"] == 1
+    assert listed.json()["ai"]["pending"] == 0
+    card = listed.json()["items"][0]["relevance"]
+    assert card["ai_state"] == "pending"
+    assert card["ai_current"] is True
+
+
+def test_a_saved_row_survives_an_ai_no_because_a_bid_is_work_in_progress(
+    client, fake_email
+):
+    headers = _road_company(client, fake_email, email="aisaved@example.com")
+    tender = _tender(title="Road resurfacing of NH-48")
+    assert client.post(f"/api/tenders/{tender}/save", headers=headers).status_code == 200
+
+    with SessionLocal() as session:
+        company = session.scalars(select(Company)).one()
+        SimilarityRepository(session).upsert(
+            company_id=company.id,
+            tender_id=uuid.UUID(tender),
+            values={
+                "input_hash": "test",
+                "answer": "no",
+                "match_type": "no_evidence",
+                "prompt_version": SIMILARITY_VERSION,
+                "rules_version": SIMILARITY_VERSION,
+                "judged_at": NOW,
+            },
+        )
+        session.commit()
+
+    # The AI answer does not delete a bookmark or a bid in preparation, and a
+    # saved row is a human decision, so the model's opposite answer parks it
+    # instead of claiming it was hidden.
+    assert _ids(client.get("/api/tenders?mine=true", headers=headers)) == [tender]
+    listed = client.get("/api/tenders", headers=headers)
+    assert _ids(listed) == [tender]
+    assert listed.json()["items"][0]["relevance"]["ai_state"] == "parked"
+    assert listed.json()["items"][0]["relevance"]["bucket"] != "hidden"
+    # A saved row is not part of the hidden queue: the counter must not claim it
+    # was removed from the list when it is still shown.
+    assert listed.json()["ai"]["hidden"] == 0
+    assert listed.json()["ai"]["parked"] == 1
+

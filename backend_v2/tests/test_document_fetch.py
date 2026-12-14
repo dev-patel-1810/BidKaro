@@ -116,6 +116,9 @@ class FakeDriver:
     def begin_work(self) -> None:
         self.events.append("begin")
 
+    def watch(self) -> None:
+        self.events.append("watch")
+
     def reveal(self) -> None:
         self.events.append("reveal")
 
@@ -819,9 +822,10 @@ def test_a_parked_fetch_resumes_on_the_thread_that_owns_the_browser(monkeypatch)
     driver = created[0]
     assert driver.closed is False
     assert sessions.get(job_id) is not None
-    # Covered and small while working, and it stays that way: the picture is
-    # answered in the app, so there is no window to uncover.
-    assert driver.events[0] == "begin"
+    # Visible but not in the way: the default is a window a person can watch
+    # (``BLUR_SWEEP_SCREEN=false``), and it stays visible because the picture
+    # is answered in the app, so there is no window to uncover.
+    assert driver.events[0] == "watch"
     assert "reveal" not in driver.events
 
     # The human answered in the portal window, and a different worker claims
@@ -838,7 +842,7 @@ def test_a_parked_fetch_resumes_on_the_thread_that_owns_the_browser(monkeypatch)
     assert sessions.get(job_id) is None
     assert driver.closed is True
     # The resume returned the window to work mode before fetching again.
-    assert driver.events.count("begin") == 2
+    assert driver.events.count("watch") == 2
 
 
 def test_a_closed_window_is_reported_once_and_never_retried(monkeypatch):

@@ -64,6 +64,41 @@ class TenderListOut(BaseModel):
     #: False when the company has not declared any work (services, sectors or
     #: keywords). The list is then the whole corpus, not a profile match.
     profile_complete: bool = True
+    #: The server instant the list was read at. The page uses it as the first
+    #: cursor for in-place updates, so a change between the read and the first
+    #: poll is not lost.
+    server_time: datetime | None = None
+    #: The AI layer's queue over the whole prefiltered corpus, not the page:
+    #: ``pending`` rows are visible and waiting for a check, ``unsure`` rows were
+    #: checked and the model could not tell, ``hidden`` rows were removed by a
+    #: current answer, ``parked`` rows need a human because the answer
+    #: contradicted a core phrase. Saved and dismissed rows are not queued.
+    ai: dict[str, int] = {}
+
+
+class TenderUpdateOut(BaseModel):
+    """One card the page can patch in place.
+
+    It carries the two read-time signals a card renders and nothing else: the
+    page already has the tender's fields, so a poll does not resend them.
+    """
+
+    id: uuid.UUID
+    relevance: dict[str, Any] = {}
+    similarity: dict[str, Any] | None = None
+    saved: bool = False
+    bidding: bool = False
+
+
+class TenderUpdatesOut(BaseModel):
+    items: list[TenderUpdateOut] = []
+    #: Cards that left the default view (AI ``no``, dismissal, deadline,
+    #: terminated cycle). The page removes them with an animation.
+    removed: list[uuid.UUID] = []
+    cursor: datetime
+    server_time: datetime
+    more: bool = False
+    ai: dict[str, int] = {}
 
 
 class DocumentOut(BaseModel):

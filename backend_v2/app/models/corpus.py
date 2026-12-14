@@ -14,6 +14,7 @@ from sqlalchemy import (
     Integer,
     Numeric,
     Text,
+    UniqueConstraint,
     func,
     text as sql_text,
 )
@@ -98,6 +99,99 @@ class Tender(Base):
     documents: Mapped[list[TenderDocument]] = relationship(
         back_populates="tender", cascade="all, delete-orphan"
     )
+    detail: Mapped[TenderDetail | None] = relationship(
+        back_populates="tender", cascade="all, delete-orphan", uselist=False
+    )
+
+
+class TenderDetail(Base):
+    """What the portal stated about one tender, read once and kept verbatim.
+
+    The detail is the only place the portal gives the time of day, the fee and
+    EMD breakdown, the inviting officer and the document list. It is also
+    unmetered, which is why it is read for a tender the corpus cares about and
+    then never read again: a second read would tell us the same thing, and the
+    portal versions a changed notice as a new ``tenderId`` instead of editing
+    this one.
+
+    Two halves are kept apart on purpose. ``content`` is the tender, and its
+    read must succeed. ``qualification`` is the turnover/experience block, and
+    a tender whose criteria live in the NIT has none — which
+    ``qualification_stated`` records, so "the portal did not state it" is never
+    confused with "we did not ask".
+
+    ``raw_content`` holds the whole response, so a mapping fixed later can be
+    re-applied to what was actually read instead of guessing from the columns.
+    """
+
+    __tablename__ = "tender_details"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=sql_text("gen_random_uuid()")
+    )
+    tender_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("tenders.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+    )
+    work_item_id: Mapped[str] = mapped_column(Text, nullable=False)
+    portal_tender_id: Mapped[str | None] = mapped_column(Text)
+    content: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    qualification: Mapped[dict | None] = mapped_column(JSONB)
+    qualification_stated: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=sql_text("false")
+    )
+    raw_content: Mapped[dict | None] = mapped_column(JSONB)
+    raw_qualification: Mapped[dict | None] = mapped_column(JSONB)
+    content_sha256: Mapped[str | None] = mapped_column(Text)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    tender: Mapped[Tender] = relationship(back_populates="detail")
+
+
+class TenderDocumentRef(Base):
+    """A file the portal lists, not a file we hold.
+
+    ``tender_documents`` is a stored PDF with a hash and a page count; this is
+    the portal's own list of what exists, with the ``doc_code`` a download
+    needs. The list is free (it arrives with the detail); the bytes are not
+    (one captcha per file), so the two are kept apart and a card can show what
+    documents a tender has without spending an answer.
+
+    A cover document carries a code but no file name, so ``filename`` is
+    nullable and an unnamed file stays unnamed.
+    """
+
+    __tablename__ = "tender_document_refs"
+    __table_args__ = (
+        UniqueConstraint("tender_id", "doc_code", name="uq_tender_document_refs_code"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=sql_text("gen_random_uuid()")
+    )
+    tender_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenders.id", ondelete="CASCADE"), nullable=False
+    )
+    doc_code: Mapped[str] = mapped_column(Text, nullable=False)
+    #: ``nit`` / ``work_item`` / ``nda`` / ``pre_bid`` / ``cover``
+    source: Mapped[str] = mapped_column(Text, nullable=False)
+    filename: Mapped[str | None] = mapped_column(Text)
+    doc_type: Mapped[str | None] = mapped_column(Text)
+    description: Mapped[str | None] = mapped_column(Text)
+    size_kb: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    signer: Mapped[str | None] = mapped_column(Text)
+    signed_on: Mapped[str | None] = mapped_column(Text)
+    cover_no: Mapped[int | None] = mapped_column(Integer)
+    cover_type: Mapped[str | None] = mapped_column(Text)
+    zip_name: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
 
 
 class TenderLocator(Base):
@@ -123,6 +217,9 @@ class TenderLocator(Base):
         UUID(as_uuid=True), ForeignKey("portals.id", ondelete="RESTRICT"), nullable=False
     )
     portal_tender_id: Mapped[str | None] = mapped_column(Text)
+    #: The opaque handle the detail endpoint takes. It is *not* an identity: it
+    #: is how to ask about this row again, and the next sweep refreshes it.
+    portal_work_item_id: Mapped[str | None] = mapped_column(Text)
     reference: Mapped[str | None] = mapped_column(Text)
     organisation_chain: Mapped[str | None] = mapped_column(Text)
     work_title: Mapped[str | None] = mapped_column(Text)

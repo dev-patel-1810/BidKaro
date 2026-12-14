@@ -237,3 +237,18 @@ def test_a_page_load_does_not_raise_the_window_while_the_software_works():
     # ``reveal`` raised it, and a page load for the human raises it again.
     assert page.front == 2
 
+
+def test_watch_keeps_the_window_as_it_is_and_uncovered():
+    """The default for a fetch: visible, uncovered, same size, not minimized."""
+
+    page = RecordingPage()
+    driver = _driver_with(page)
+
+    driver.begin_work()
+    driver.watch()
+
+    assert "bidkaro-working-style" in page.scripts[-1]  # the cover is removed
+    assert page.front == 1  # raised, so the work can actually be seen
+    assert page.viewports == []  # never resized: the person's own size
+    assert driver._human_mode is False
+

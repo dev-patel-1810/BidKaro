@@ -4,10 +4,14 @@ import en from "../i18n/locales/en.json";
 import hi from "../i18n/locales/hi.json";
 
 import {
+  aiStateLabelKey,
+  aiStateTone,
   bucketLabelKey,
   bucketTone,
   DEFAULT_TENDER_SORT,
   isEprocurementSource,
+  matchTypeLabelKey,
+  matchTypeTone,
   runIsActive,
   scorePercent,
   scoreTone,
@@ -105,11 +109,13 @@ describe("relevance buckets", () => {
 });
 
 describe("sweep helpers", () => {
-  it("never treats a sweep as waiting for a human", () => {
+  it("keeps a parked sweep active, because a person can still answer it", () => {
     expect(sweepIsActive({ state: "queued" })).toBe(true);
     expect(sweepIsActive({ state: "running" })).toBe(true);
-    // A sweep reports a challenge and stops; it never parks.
-    expect(sweepIsActive({ state: "needs_you" })).toBe(false);
+    // The reader's answers ran out, so the sweep parks with the picture and
+    // waits for a person; it is still the run the user started.
+    expect(sweepIsActive({ state: "needs_you" })).toBe(true);
+    // A challenge a scheduled pass could not answer is finished, not waiting.
     expect(sweepIsActive({ state: "partial" })).toBe(false);
     expect(sweepIsActive(null)).toBe(false);
   });
@@ -120,7 +126,6 @@ describe("sweep helpers", () => {
       notes: "Read 3 list pages.",
       metrics: {
         pages: 3,
-        organisations_walked: 2,
         rows_seen: 41,
         stored: 12,
         updated: 29,
@@ -129,7 +134,6 @@ describe("sweep helpers", () => {
 
     expect(summary).toMatchObject({
       pages: 3,
-      organisations: 2,
       rows: 41,
       stored: 12,
       updated: 29,
@@ -138,6 +142,21 @@ describe("sweep helpers", () => {
     });
     expect(summary.rejected).toBeNull();
     expect(sweepSummary(undefined)).toMatchObject({ pages: null, notes: "" });
+  });
+
+  it("reads the live counters of a pass that is still running", () => {
+    // The pass opens no window, so its progress block is the only thing there
+    // is to watch. It is read by the same helper as a finished run's metrics.
+    const live = sweepSummary({
+      metrics: { pages: 2, rows_seen: 140, stored: 130, updated: 10, stopped: "running" },
+    });
+    expect(live.pages).toBe(2);
+    expect(live.rows).toBe(140);
+    expect(live.stored).toBe(130);
+    // The banner it feeds exists in both languages.
+    for (const locale of [en, hi]) {
+      expect(typeof locale.discover.sweep.live).toBe("string");
+    }
   });
 });
 
@@ -193,6 +212,25 @@ describe("work comparison labels", () => {
     expect(similarityLabelKey(null)).toBeNull();
   });
 
+  it("tones and labels the deterministic evidence hierarchy", () => {
+    expect(matchTypeTone("exact_core")).toBe("green");
+    expect(matchTypeTone("semantic_core")).toBe("green");
+    expect(matchTypeTone("adjacent")).toBe("teal");
+    expect(matchTypeTone("support_only")).toBe("amber");
+    expect(matchTypeTone("generic_only")).toBe("neutral");
+    expect(matchTypeTone("no_evidence")).toBe("neutral");
+    expect(matchTypeTone(null)).toBe("neutral");
+
+    expect(matchTypeLabelKey("exact_core")).toBe(
+      "discover.similarity.matchTypes.exact_core",
+    );
+    expect(matchTypeLabelKey("no_evidence")).toBe(
+      "discover.similarity.matchTypes.no_evidence",
+    );
+    expect(matchTypeLabelKey("made_up")).toBeNull();
+    expect(matchTypeLabelKey(null)).toBeNull();
+  });
+
   it("has a label in both locales for every answer", () => {
     for (const key of [
       "sameWork",
@@ -201,9 +239,27 @@ describe("work comparison labels", () => {
       "unsure",
       "compare",
       "needCapabilities",
+      "judgedAs",
+      "tenderEvidence",
+      "companyEvidence",
+      "noTenderEvidence",
+      "noCompanyEvidence",
+      "evidenceRank",
     ]) {
       for (const locale of [en, hi]) {
         expect(locale.discover.similarity[key]).toBeTruthy();
+      }
+    }
+    for (const key of [
+      "exact_core",
+      "semantic_core",
+      "adjacent",
+      "support_only",
+      "generic_only",
+      "no_evidence",
+    ]) {
+      for (const locale of [en, hi]) {
+        expect(locale.discover.similarity.matchTypes[key]).toBeTruthy();
       }
     }
   });
@@ -229,5 +285,40 @@ describe("tender sort vocabulary", () => {
         expect(locale.tenders.sort[option]).toBeTruthy();
       }
     }
+  });
+});
+
+describe("AI layer states", () => {
+  it("labels a pending check as possible, never as a finding", () => {
+    expect(aiStateLabelKey("pending")).toBe("discover.ai.pending");
+    expect(aiStateTone("pending")).toBe("amber");
+  });
+
+  it("does not call a settled 'could not tell' answer a waiting check", () => {
+    // The drain deliberately never re-asks a current `unsure`, so the card
+    // must not promise a check that is not coming.
+    expect(aiStateLabelKey("pending", true)).toBe("discover.ai.unsure");
+  });
+
+  it("marks a parked contradiction as needing a human", () => {
+    expect(aiStateLabelKey("parked")).toBe("discover.ai.parked");
+    expect(aiStateTone("parked")).toBe("amber");
+  });
+
+  it("labels a hidden row only when it is brought back", () => {
+    expect(aiStateLabelKey("hidden")).toBe("discover.ai.hidden");
+    expect(aiStateTone("hidden")).toBe("neutral");
+  });
+
+  it("stays quiet for a kept or unneeded row", () => {
+    expect(aiStateLabelKey("kept")).toBeNull();
+    expect(aiStateLabelKey("not_needed")).toBeNull();
+    expect(aiStateLabelKey(undefined)).toBeNull();
+  });
+
+  it("ignores a stale similarity answer", () => {
+    const stale = { answer: "yes", anchor_verified: true, current: false };
+    expect(similarityLabelKey(stale)).toBeNull();
+    expect(similarityTone(stale)).toBe("neutral");
   });
 });

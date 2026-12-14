@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
@@ -77,6 +77,12 @@ def _display(value: Any) -> str | None:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, datetime):
+        # An instant is written in UTC before it is hashed. Postgres returns a
+        # ``timestamptz`` in the connection's own zone, so the same moment can
+        # arrive as ``12:00+00:00`` or ``17:30+05:30``; formatting the wall
+        # clock would make two identical reads look like a change.
+        if value.tzinfo is not None:
+            value = value.astimezone(timezone.utc)
         return value.isoformat()
     if isinstance(value, Decimal):
         return format(value, "f")

@@ -27,7 +27,7 @@ from app.core.time import utcnow
 from app.discovery import tender_extraction as extraction
 from app.discovery.browser import SESSION_LOST_NOTE, DownloadResult
 from app.discovery.captcha import parse_captcha_form
-from app.discovery.portal_walk import PortalWalker
+from app.discovery.notice_links import document_links
 from app.discovery.sessions import FetchSession
 from app.models.corpus import Tender
 from app.repositories.corpus import (
@@ -329,7 +329,7 @@ class DocumentFetchService:
                 ),
             )
 
-        opened = self._open_notice(run, tender, on_step=on_step)
+        opened = self._open_notice(run, tender)
         if opened is None:
             return self._finish(
                 run,
@@ -404,8 +404,6 @@ class DocumentFetchService:
         self,
         run: FetchSession,
         tender: Tender,
-        *,
-        on_step: Callable[[], None] | None = None,
     ) -> tuple[Any, list[dict]] | None:
         page = getattr(run.driver, "_page", None)
         if page is None:
@@ -429,23 +427,14 @@ class DocumentFetchService:
 
         if snapshot is None:
             locator = self.tenders.locator(tender.id)
-            if locator is None:
+            if locator is None or not locator.portal_work_item_id:
                 return None
-            walker = PortalWalker(
-                run.driver,
-                {},
-                directory_url=self.settings.discovery_directory_url,
-                max_pages=self.settings.agent_walk_max_pages,
-                max_org_pages=self.settings.agent_walk_max_org_pages,
-                today=utcnow().date(),
-                on_step=on_step,
-            )
-            notice = walker.open_tender(
-                portal_tender_id=locator.portal_tender_id,
-                reference=locator.reference,
-                organisation_chain=locator.organisation_chain,
-                work_title=locator.work_title,
-            )
+            # There is no page walk to fall back on: the portal is read by its
+            # own JSON endpoints, and a notice page is bound to the session that
+            # opened it, so an address found today is not an address to open
+            # tomorrow. The detail read is the honest way back, and it is the
+            # one the fetch already stores; without it there is nothing to open.
+            notice = self._stored_notice(tender)
             if notice is None:
                 return None
             snapshot = run.driver.snapshot()
@@ -458,7 +447,7 @@ class DocumentFetchService:
         stored = raw.get("document_links") if isinstance(raw, dict) else []
         fresh = list(notice.get("document_links") or []) if notice is not None else []
         if not fresh:
-            fresh = PortalWalker._document_links(page)
+            fresh = document_links(page)
         links = _merge_links(
             list(stored or []) if isinstance(stored, list) else [],
             fresh,
@@ -467,6 +456,20 @@ class DocumentFetchService:
         for link in links:
             link["url"] = urljoin(base_url, link["url"])
         return snapshot, links
+
+    def _stored_notice(self, tender: Tender) -> dict | None:
+        """What the last read of this notice said about its files.
+
+        The notice address is session-bound and the portal is read through its
+        own endpoints, so the stored read is the only durable record of what
+        the notice links to. A tender that has none has nothing to fetch.
+        """
+
+        raw = tender.raw or {}
+        stored = raw.get("document_links") if isinstance(raw, dict) else []
+        if not isinstance(stored, list) or not stored:
+            return None
+        return {"document_links": stored}
 
     # -- fetching ---------------------------------------------------------
 
@@ -643,10 +646,7 @@ class DocumentFetchService:
         original = str(link.get("url") or "").strip()
         candidates: list[dict[str, Any]] = []
         if page is not None:
-            try:
-                candidates = list(PortalWalker._document_links(page))
-            except Exception:  # noqa: BLE001 - a page without links is normal
-                candidates = []
+            candidates = document_links(page)
 
         current = str(getattr(snapshot, "url", "") or "").strip()
         if current and current != original and _looks_like_file_url(current):

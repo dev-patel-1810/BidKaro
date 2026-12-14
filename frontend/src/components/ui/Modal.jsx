@@ -12,14 +12,24 @@ const SIZES = {
 
 export function Modal({ open, onClose, title, description, children, footer, size = "md" }) {
   const closeRef = useRef(null);
+  // The close callback is read through a ref so a parent that passes an inline
+  // arrow function does not re-run the open effect on every render. Re-running
+  // it re-focused the header button, which scrolled the dialog's own scroll
+  // container back to the top while a person was reading it.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return undefined;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    const timer = window.setTimeout(() => closeRef.current?.focus(), 30);
+    const timer = window.setTimeout(() => {
+      // ``preventScroll`` keeps the focus from scrolling the dialog's
+      // overflow container; the dialog opens where the person left it.
+      closeRef.current?.focus({ preventScroll: true });
+    }, 30);
     const onKeyDown = (event) => {
-      if (event.key === "Escape") onClose?.();
+      if (event.key === "Escape") onCloseRef.current?.();
     };
     document.addEventListener("keydown", onKeyDown);
     return () => {
@@ -27,7 +37,7 @@ export function Modal({ open, onClose, title, description, children, footer, siz
       document.removeEventListener("keydown", onKeyDown);
       window.clearTimeout(timer);
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 

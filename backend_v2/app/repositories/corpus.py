@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import re
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select, text
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.time import utcnow
@@ -16,7 +17,9 @@ from app.models.corpus import (
     Requirement,
     Tender,
     TenderCover,
+    TenderDetail,
     TenderDocument,
+    TenderDocumentRef,
     TenderLocator,
 )
 
@@ -50,12 +53,105 @@ def like_pattern(value: str) -> str:
     return f"%{escaped}%"
 
 
+#: Join words the gate never requires: a term is matched by its own words, and
+#: these are the words :func:`app.discovery.work_text.term_tokens` drops. They
+#: stay out of the prefilter query only to keep it small.
+_QUERY_STOPWORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "as",
+        "at",
+        "by",
+        "for",
+        "in",
+        "of",
+        "on",
+        "or",
+        "the",
+        "to",
+        "with",
+    }
+)
+
+
+def _pattern_tokens(patterns: list[str]) -> list[str]:
+    """The distinct words a set of ``%fragment%`` patterns can require.
+
+    The SQL prefilter used to OR every fragment as its own ILIKE, which for a
+    normal profile meant more than a thousand conditions and seconds of scan
+    time. The gate only ever matches on a word, so the whole set becomes one
+    full-text query: a tender is a candidate when its work text contains any
+    of these words. Folding is included because the gate compares folded
+    spellings, and the prefilter must stay a superset of it.
+    """
+
+    # Imported here, not at module scope: the repository layer does not
+    # otherwise depend on discovery, but the prefilter has to fold a word the
+    # same way the gate does or it could drop a row the gate would keep.
+    from app.discovery.work_text import fold_token
+
+    tokens: list[str] = []
+    seen: set[str] = set()
+
+    def add(word: str) -> None:
+        if word and word not in _QUERY_STOPWORDS and word not in seen:
+            seen.add(word)
+            tokens.append(word)
+
+    for pattern in patterns:
+        fragment = str(pattern or "")
+        if fragment.startswith("%"):
+            fragment = fragment[1:]
+        if fragment.endswith("%"):
+            fragment = fragment[:-1]
+        fragment = (
+            fragment.replace("\\\\", " ")
+            .replace("\\%", "%")
+            .replace("\\_", "_")
+        )
+        for token in re.findall(r"[a-z0-9]+", fragment.lower()):
+            add(token)
+            # "catalogue" and "catalog" are one word to the gate.
+            add(fold_token(token))
+    return tokens
+
+
+def _search_document():
+    """The normalized work text a tender is prefiltered on.
+
+    This expression must stay identical to the GIN index in migration
+    ``0014_search_prefilter``. Lowercasing and collapsing every non-word run to
+    a space makes the full-text tokens equal to the gate's own normalized
+    words, so the query is a true superset rather than an approximation.
+    """
+
+    document = (
+        func.coalesce(Tender.work_title, "")
+        .op("||")(" ")
+        .op("||")(func.coalesce(Tender.work_type, ""))
+        .op("||")(" ")
+        .op("||")(func.coalesce(Tender.location, ""))
+    )
+    return func.to_tsvector(
+        text("'simple'"),
+        func.regexp_replace(
+            func.lower(document),
+            "[^a-z0-9]+",
+            " ",
+            text("'g'"),
+        ),
+    )
+
+
 #: How much a read can tell us, best first. A manual upload is the user's own
 #: document, a notice page is the tender's own page, a search result is a
 #: description, and a listing row is only a line in a table. A later, weaker
 #: read must never replace the provenance of a stronger one.
 _PROVENANCE_RANK = {
-    "manual_upload": 3,
+    "manual_upload": 4,
+    "tender_detail": 3,
     "notice_page": 2,
     "search_result": 1,
     "listing_table": 0,
@@ -64,6 +160,36 @@ _PROVENANCE_RANK = {
 
 def _provenance_rank(value: str | None) -> int:
     return _PROVENANCE_RANK.get(str(value or ""), 0)
+
+
+#: The listing row states a date, not a time, and anchors it at noon UTC so the
+#: calendar day survives an IST display. The detail states a real clock time, so
+#: that placeholder must never overwrite it on the next nightly sweep — the
+#: difference is twelve o'clock versus the actual moment a bid closes.
+_IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def _is_date_placeholder(value: datetime) -> bool:
+    if value.tzinfo is not None:
+        value = value.astimezone(timezone.utc)
+    return (value.hour, value.minute, value.second) == (12, 0, 0)
+
+
+def _same_local_day(left: datetime, right: datetime) -> bool:
+    """Same calendar day in IST, where the portal's dates are written.
+
+    Postgres returns a ``timestamptz`` in the connection's own zone, so an
+    instant can arrive as ``12:00+00:00`` or ``17:30+05:30``. Comparing dates
+    therefore has to convert first; comparing the raw wall clock would call two
+    spellings of the same instant different days.
+    """
+
+    def day(value: datetime):
+        if value.tzinfo is None:
+            return value.date()
+        return value.astimezone(_IST).date()
+
+    return day(left) == day(right)
 
 
 class TenderRepository:
@@ -137,6 +263,19 @@ class TenderRepository:
                 # already read from its own notice page: the fuller read is the
                 # better citation and the listing row cannot replace it.
                 continue
+            if field in {"closing_at", "published_at"}:
+                current = getattr(existing, field, None)
+                if (
+                    isinstance(current, datetime)
+                    and isinstance(new_value, datetime)
+                    and _is_date_placeholder(new_value)
+                    and not _is_date_placeholder(current)
+                    and _same_local_day(current, new_value)
+                ):
+                    # The row states the day; the detail stated the time. Keep
+                    # the time: replacing it with noon would tell the reader
+                    # they have hours they do not have.
+                    continue
             setattr(existing, field, new_value)
         existing.updated_at = utcnow()
         self.session.flush()
@@ -252,45 +391,24 @@ class TenderRepository:
                 )
             )
         if match_patterns:
-            work_clauses = []
-            for pattern in match_patterns:
-                work_clauses.extend(
-                    (
-                        Tender.work_title.ilike(pattern, escape="\\"),
-                        Tender.work_type.ilike(pattern, escape="\\"),
-                        Tender.location.ilike(pattern, escape="\\"),
+            tokens = _pattern_tokens(match_patterns)
+            if tokens:
+                query = func.to_tsquery(
+                    text("'simple'"),
+                    # Prefix matching keeps a folded word's spelling variants
+                    # ("catalog" vs "catalogue") inside the superset without
+                    # enumerating every form the gate could accept.
+                    " | ".join(f"{token}:*" for token in tokens),
+                )
+                statement = statement.where(
+                    or_(
+                        _search_document().op("@@")(query),
+                        Tender.source_type == "manual_upload",
+                        CompanyTender.saved_at.is_not(None),
+                        CompanyTender.bidding_at.is_not(None),
                     )
                 )
-            statement = statement.where(
-                or_(
-                    *work_clauses,
-                    Tender.source_type == "manual_upload",
-                    CompanyTender.saved_at.is_not(None),
-                    CompanyTender.bidding_at.is_not(None),
-                )
-            )
         return list(self.session.execute(statement).all())
-
-    def recent_titles(self, *, limit: int = 3000) -> list[str]:
-        """The newest work titles, for corpus-wide rarity.
-
-        Rarity must be read from the corpus, not from the rows that already
-        matched: a profile with one term would otherwise see that term in every
-        candidate and call it generic by construction. The sample is bounded so
-        the query stays cheap, and it is ordered so the answer is deterministic.
-        """
-
-        rows = self.session.scalars(
-            select(Tender.work_title)
-            .where(
-                Tender.work_title.is_not(None),
-                Tender.deleted_at.is_(None),
-                Tender.merged_into_tender_id.is_(None),
-            )
-            .order_by(Tender.created_at.desc(), Tender.id.desc())
-            .limit(limit)
-        ).all()
-        return [str(title) for title in rows if title]
 
     def create(self, values: dict[str, Any]) -> Tender:
         tender = Tender(**values)
@@ -338,6 +456,75 @@ class TenderRepository:
         tender.updated_at = utcnow()
         self.session.flush()
         return tender
+
+
+class TenderDetailRepository:
+    """The one detail read per tender.
+
+    Written once and read many times: the row's existence is the record that
+    the portal was asked, so a second pass over the same tender is a null check
+    rather than a request.
+    """
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def get(self, tender_id: uuid.UUID) -> TenderDetail | None:
+        return self.session.scalar(
+            select(TenderDetail).where(TenderDetail.tender_id == tender_id)
+        )
+
+    def exists(self, tender_id: uuid.UUID) -> bool:
+        return (
+            self.session.scalar(
+                select(TenderDetail.id).where(TenderDetail.tender_id == tender_id)
+            )
+            is not None
+        )
+
+    def add(self, values: dict[str, Any]) -> TenderDetail:
+        row = TenderDetail(**values)
+        self.session.add(row)
+        self.session.flush()
+        return row
+
+
+class TenderDocumentRefRepository:
+    """The files the portal lists, as distinct from the files we hold."""
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def list_for_tender(self, tender_id: uuid.UUID) -> list[TenderDocumentRef]:
+        return list(
+            self.session.scalars(
+                select(TenderDocumentRef)
+                .where(TenderDocumentRef.tender_id == tender_id)
+                .order_by(
+                    TenderDocumentRef.cover_no.asc().nulls_last(),
+                    TenderDocumentRef.source.asc(),
+                    TenderDocumentRef.filename.asc().nulls_last(),
+                    TenderDocumentRef.doc_code.asc(),
+                )
+            ).all()
+        )
+
+    def replace_for_tender(
+        self, tender_id: uuid.UUID, rows: list[dict[str, Any]]
+    ) -> list[TenderDocumentRef]:
+        # One statement, not delete-then-insert: a unit of work flushes inserts
+        # before deletes, so staging both would try to add the new row while the
+        # old one with the same ``doc_code`` is still there.
+        self.session.execute(
+            delete(TenderDocumentRef).where(TenderDocumentRef.tender_id == tender_id)
+        )
+        stored: list[TenderDocumentRef] = []
+        for row in rows:
+            ref = TenderDocumentRef(tender_id=tender_id, **row)
+            self.session.add(ref)
+            stored.append(ref)
+        self.session.flush()
+        return stored
 
 
 class DocumentRepository:
@@ -657,13 +844,14 @@ class TenderAuxRepository:
         as read; matching it to files is a report, never a reason to fail.
         """
 
-        for existing in self.session.scalars(
-            select(TenderCover).where(
+        # Delete first, in one statement: a unit of work flushes inserts before
+        # deletes, so staging both would collide on the same cover number.
+        self.session.execute(
+            delete(TenderCover).where(
                 TenderCover.tender_id == tender_id,
                 TenderCover.version == version,
             )
-        ).all():
-            self.session.delete(existing)
+        )
         stored: list[TenderCover] = []
         for row in rows:
             cover = TenderCover(
