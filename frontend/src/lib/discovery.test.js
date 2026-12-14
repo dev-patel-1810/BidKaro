@@ -109,11 +109,13 @@ describe("relevance buckets", () => {
 });
 
 describe("sweep helpers", () => {
-  it("never treats a sweep as waiting for a human", () => {
+  it("keeps a parked sweep active, because a person can still answer it", () => {
     expect(sweepIsActive({ state: "queued" })).toBe(true);
     expect(sweepIsActive({ state: "running" })).toBe(true);
-    // A sweep reports a challenge and stops; it never parks.
-    expect(sweepIsActive({ state: "needs_you" })).toBe(false);
+    // The reader's answers ran out, so the sweep parks with the picture and
+    // waits for a person; it is still the run the user started.
+    expect(sweepIsActive({ state: "needs_you" })).toBe(true);
+    // A challenge a scheduled pass could not answer is finished, not waiting.
     expect(sweepIsActive({ state: "partial" })).toBe(false);
     expect(sweepIsActive(null)).toBe(false);
   });
@@ -124,7 +126,6 @@ describe("sweep helpers", () => {
       notes: "Read 3 list pages.",
       metrics: {
         pages: 3,
-        organisations_walked: 2,
         rows_seen: 41,
         stored: 12,
         updated: 29,
@@ -133,7 +134,6 @@ describe("sweep helpers", () => {
 
     expect(summary).toMatchObject({
       pages: 3,
-      organisations: 2,
       rows: 41,
       stored: 12,
       updated: 29,
@@ -142,6 +142,21 @@ describe("sweep helpers", () => {
     });
     expect(summary.rejected).toBeNull();
     expect(sweepSummary(undefined)).toMatchObject({ pages: null, notes: "" });
+  });
+
+  it("reads the live counters of a pass that is still running", () => {
+    // The pass opens no window, so its progress block is the only thing there
+    // is to watch. It is read by the same helper as a finished run's metrics.
+    const live = sweepSummary({
+      metrics: { pages: 2, rows_seen: 140, stored: 130, updated: 10, stopped: "running" },
+    });
+    expect(live.pages).toBe(2);
+    expect(live.rows).toBe(140);
+    expect(live.stored).toBe(130);
+    // The banner it feeds exists in both languages.
+    for (const locale of [en, hi]) {
+      expect(typeof locale.discover.sweep.live).toBe("string");
+    }
   });
 });
 

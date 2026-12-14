@@ -127,7 +127,7 @@ Why it matters concretely: "attach document → create pages → extract require
 | Route | plural nouns, no verbs where possible | `GET /api/tenders/{id}/documents` |
 | Service | `*_service.py` (orchestration), `*_rules.py` (pure) | `assessment_rules.py` |
 | Repository | `<aggregate>_repository.py` | `tenders_repository.py` |
-| Job kind | verb_noun | `fetch_documents`, `scrape_portal` |
+| Job kind | verb_noun | `fetch_documents`, `sweep_portal` |
 
 ---
 

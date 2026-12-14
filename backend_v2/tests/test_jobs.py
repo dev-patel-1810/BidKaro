@@ -55,10 +55,10 @@ def test_enqueue_is_idempotent():
 
 def test_runner_completes_a_job_and_marks_the_global_run():
     register_handler(
-        "scrape_portal",
+        "sweep_portal",
         lambda _context: JobResult(metrics={"listed": 2}, notes="read two notices"),
     )
-    job_id, _ = _enqueue(kind="scrape_portal", lane="browser", payload={"trigger": "test"})
+    job_id, _ = _enqueue(kind="sweep_portal", lane="browser", payload={"trigger": "test"})
 
     assert JobRunner().run_once() is True
 
@@ -79,6 +79,36 @@ def test_runner_completes_a_job_and_marks_the_global_run():
 
     with SessionLocal() as session:
         assert JobService(session).last_completed_run_at() is not None
+
+
+def test_live_progress_is_the_running_run_and_never_its_final_numbers():
+    """A page that polls reads the counters of the run in flight, not a record."""
+
+    from app.repositories.work import RunRepository
+
+    job_id, _ = _enqueue(kind="sweep_portal", lane="browser", payload={"trigger": "test"})
+
+    with SessionLocal() as session:
+        assert JobService(session).progress(job_id) is None  # nothing has started
+        run = RunRepository(session).start(kind="sweep_portal", job_id=job_id)
+        run.metrics = {"pages": 4, "stored": 96, "stopped": "running"}
+        session.commit()
+        assert JobService(session).progress(job_id) == {
+            "pages": 4,
+            "stored": 96,
+            "stopped": "running",
+        }
+
+        # A parked job is still a run the person can see (the picture is
+        # attached to it), so its counters stay readable while it waits.
+        run.status = "needs_you"
+        session.commit()
+        assert JobService(session).progress(job_id)["pages"] == 4
+
+        RunRepository(session).finish(run, status="done", metrics={"pages": 4})
+        session.commit()
+        # A finished run's numbers are its own record, not "live progress".
+        assert JobService(session).progress(job_id) is None
 
 
 def test_a_failed_job_is_recorded_and_can_be_retried(client, fake_email):
@@ -211,7 +241,7 @@ def test_an_expired_challenge_records_partial_and_releases_the_lane(
 
 
 def test_scheduler_catches_up_once_and_does_not_duplicate_a_pending_run():
-    register_handler("scrape_portal", lambda _context: JobResult())
+    register_handler("sweep_portal", lambda _context: JobResult())
     with SessionLocal() as session:
         JobService(session).state.set_datetime(
             "last_completed_run_at", utcnow() - timedelta(days=3)
@@ -221,13 +251,13 @@ def test_scheduler_catches_up_once_and_does_not_duplicate_a_pending_run():
     scheduler = Scheduler()
     assert scheduler.tick() is True
     with SessionLocal() as session:
-        jobs = JobRepository(session).list(kind="scrape_portal")
+        jobs = JobRepository(session).list(kind="sweep_portal")
     assert len(jobs) == 1
     assert jobs[0].payload == {"trigger": "scheduled"}
 
     assert scheduler.tick() is False
     with SessionLocal() as session:
-        assert len(JobRepository(session).list(kind="scrape_portal")) == 1
+        assert len(JobRepository(session).list(kind="sweep_portal")) == 1
 
     # A recent completion makes the next tick a no-op.
     assert JobRunner().run_once() is True

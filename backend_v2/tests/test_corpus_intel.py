@@ -406,3 +406,44 @@ def test_all_tier_adjudication_judges_a_visible_rules_row():
     assert judgment.answer == "unsure"
     assert judgment.match_type == "no_evidence"
     assert judgment.evidence_rank == 6
+
+def test_the_classification_job_reports_the_counts_the_service_returns(monkeypatch):
+    """The note must be built from keys the service actually returns.
+
+    ``adjudicate_candidates`` answers ``judged/yes/no/unsure/batches``; a note
+    that reads a key the service never sends fails the whole job *after* the
+    work is done, which is how a working classify pass showed up as ``failed``.
+    """
+
+    from app.discovery import handlers
+
+    class FakeProvider:
+        configured = True
+
+    class FakeService:
+        def __init__(self, session, settings) -> None:
+            pass
+
+        def run(self, *, limit, provider):
+            assert provider is not None
+            return {
+                "classified": 10,
+                "verdicts": 4,
+                "judged": 3,
+                "yes": 1,
+                "no": 2,
+                "unsure": 0,
+                "batches": 1,
+            }
+
+    monkeypatch.setattr(handlers, "CorpusIntelligenceService", FakeService)
+    monkeypatch.setattr(
+        "app.integrations.ai.build_ai_provider", lambda settings: FakeProvider()
+    )
+
+    result = handlers.handle_classify_corpus(SimpleNamespace(payload={}))
+
+    assert result.state == "done"
+    assert result.metrics["no"] == 2
+    assert "demoted" in (result.notes or "")
+    assert "hidden and the rest" not in (result.notes or "")

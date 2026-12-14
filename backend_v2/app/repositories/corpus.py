@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select, text
+from sqlalchemy import and_, delete, func, or_, select, text
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.time import utcnow
@@ -17,7 +17,9 @@ from app.models.corpus import (
     Requirement,
     Tender,
     TenderCover,
+    TenderDetail,
     TenderDocument,
+    TenderDocumentRef,
     TenderLocator,
 )
 
@@ -148,7 +150,8 @@ def _search_document():
 #: description, and a listing row is only a line in a table. A later, weaker
 #: read must never replace the provenance of a stronger one.
 _PROVENANCE_RANK = {
-    "manual_upload": 3,
+    "manual_upload": 4,
+    "tender_detail": 3,
     "notice_page": 2,
     "search_result": 1,
     "listing_table": 0,
@@ -157,6 +160,36 @@ _PROVENANCE_RANK = {
 
 def _provenance_rank(value: str | None) -> int:
     return _PROVENANCE_RANK.get(str(value or ""), 0)
+
+
+#: The listing row states a date, not a time, and anchors it at noon UTC so the
+#: calendar day survives an IST display. The detail states a real clock time, so
+#: that placeholder must never overwrite it on the next nightly sweep — the
+#: difference is twelve o'clock versus the actual moment a bid closes.
+_IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def _is_date_placeholder(value: datetime) -> bool:
+    if value.tzinfo is not None:
+        value = value.astimezone(timezone.utc)
+    return (value.hour, value.minute, value.second) == (12, 0, 0)
+
+
+def _same_local_day(left: datetime, right: datetime) -> bool:
+    """Same calendar day in IST, where the portal's dates are written.
+
+    Postgres returns a ``timestamptz`` in the connection's own zone, so an
+    instant can arrive as ``12:00+00:00`` or ``17:30+05:30``. Comparing dates
+    therefore has to convert first; comparing the raw wall clock would call two
+    spellings of the same instant different days.
+    """
+
+    def day(value: datetime):
+        if value.tzinfo is None:
+            return value.date()
+        return value.astimezone(_IST).date()
+
+    return day(left) == day(right)
 
 
 class TenderRepository:
@@ -230,6 +263,19 @@ class TenderRepository:
                 # already read from its own notice page: the fuller read is the
                 # better citation and the listing row cannot replace it.
                 continue
+            if field in {"closing_at", "published_at"}:
+                current = getattr(existing, field, None)
+                if (
+                    isinstance(current, datetime)
+                    and isinstance(new_value, datetime)
+                    and _is_date_placeholder(new_value)
+                    and not _is_date_placeholder(current)
+                    and _same_local_day(current, new_value)
+                ):
+                    # The row states the day; the detail stated the time. Keep
+                    # the time: replacing it with noon would tell the reader
+                    # they have hours they do not have.
+                    continue
             setattr(existing, field, new_value)
         existing.updated_at = utcnow()
         self.session.flush()
@@ -410,6 +456,75 @@ class TenderRepository:
         tender.updated_at = utcnow()
         self.session.flush()
         return tender
+
+
+class TenderDetailRepository:
+    """The one detail read per tender.
+
+    Written once and read many times: the row's existence is the record that
+    the portal was asked, so a second pass over the same tender is a null check
+    rather than a request.
+    """
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def get(self, tender_id: uuid.UUID) -> TenderDetail | None:
+        return self.session.scalar(
+            select(TenderDetail).where(TenderDetail.tender_id == tender_id)
+        )
+
+    def exists(self, tender_id: uuid.UUID) -> bool:
+        return (
+            self.session.scalar(
+                select(TenderDetail.id).where(TenderDetail.tender_id == tender_id)
+            )
+            is not None
+        )
+
+    def add(self, values: dict[str, Any]) -> TenderDetail:
+        row = TenderDetail(**values)
+        self.session.add(row)
+        self.session.flush()
+        return row
+
+
+class TenderDocumentRefRepository:
+    """The files the portal lists, as distinct from the files we hold."""
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def list_for_tender(self, tender_id: uuid.UUID) -> list[TenderDocumentRef]:
+        return list(
+            self.session.scalars(
+                select(TenderDocumentRef)
+                .where(TenderDocumentRef.tender_id == tender_id)
+                .order_by(
+                    TenderDocumentRef.cover_no.asc().nulls_last(),
+                    TenderDocumentRef.source.asc(),
+                    TenderDocumentRef.filename.asc().nulls_last(),
+                    TenderDocumentRef.doc_code.asc(),
+                )
+            ).all()
+        )
+
+    def replace_for_tender(
+        self, tender_id: uuid.UUID, rows: list[dict[str, Any]]
+    ) -> list[TenderDocumentRef]:
+        # One statement, not delete-then-insert: a unit of work flushes inserts
+        # before deletes, so staging both would try to add the new row while the
+        # old one with the same ``doc_code`` is still there.
+        self.session.execute(
+            delete(TenderDocumentRef).where(TenderDocumentRef.tender_id == tender_id)
+        )
+        stored: list[TenderDocumentRef] = []
+        for row in rows:
+            ref = TenderDocumentRef(tender_id=tender_id, **row)
+            self.session.add(ref)
+            stored.append(ref)
+        self.session.flush()
+        return stored
 
 
 class DocumentRepository:
@@ -729,13 +844,14 @@ class TenderAuxRepository:
         as read; matching it to files is a report, never a reason to fail.
         """
 
-        for existing in self.session.scalars(
-            select(TenderCover).where(
+        # Delete first, in one statement: a unit of work flushes inserts before
+        # deletes, so staging both would collide on the same cover number.
+        self.session.execute(
+            delete(TenderCover).where(
                 TenderCover.tender_id == tender_id,
                 TenderCover.version == version,
             )
-        ).all():
-            self.session.delete(existing)
+        )
         stored: list[TenderCover] = []
         for row in rows:
             cover = TenderCover(

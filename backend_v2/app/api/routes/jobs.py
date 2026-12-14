@@ -47,9 +47,11 @@ def _challenge_out(challenge: Challenge | None) -> ChallengeOut | None:
     )
 
 
-def _job_out(job: Job, challenge: Challenge | None) -> JobOut:
+def _job_out(
+    job: Job, challenge: Challenge | None, progress: dict | None = None
+) -> JobOut:
     return JobOut.model_validate(job).model_copy(
-        update={"challenge": _challenge_out(challenge)}
+        update={"challenge": _challenge_out(challenge), "progress": progress}
     )
 
 
@@ -94,7 +96,11 @@ def get_job(
 ) -> JobOut:
     service = JobService(session)
     job = service.get_visible(job_id, context.company.id)
-    return _job_out(job, service.latest_challenge(job.id))
+    return _job_out(
+        job,
+        service.latest_challenge(job.id),
+        progress=service.progress(job.id),
+    )
 
 
 @router.post("/{job_id}/cancel", response_model=JobOut)

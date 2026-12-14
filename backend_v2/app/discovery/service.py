@@ -1,8 +1,10 @@
 """Discovery ingestion, read-time listing and run status.
 
-The browser walk produces plain dictionaries. This module turns each read into
-one global tender row, records every URL the run saw (including rejections),
-and exposes the run/status surface the frontend polls.
+The paged feed produces plain dictionaries. This module turns each read into one
+global tender row and exposes the run/status surface the frontend polls. The
+feed has no directories or index pages to record: a pass reads one listing
+endpoint, so "sources" means the portal or portals the corpus actually came
+from, counted from the tenders themselves.
 """
 
 from __future__ import annotations
@@ -18,29 +20,30 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.core.errors import BadRequest, Conflict, ServiceUnavailable
+from app.core.errors import BadRequest, ServiceUnavailable
 from app.core.settings import Settings, get_settings
 from app.core.time import utcnow
 from app.discovery import tender_extraction as extraction
-from app.discovery.relevance import (
-    company_profile_dict,
-    company_terms,
-    understanding_terms_from_rows,
-)
-from app.discovery.portal_walk import WalkResult
 from app.models.corpus import DiscoveryCandidate, Portal, Tender
 from app.models.identity import Company, User
 from app.models.work import Job
-from app.repositories.corpus import TenderRepository
+from app.repositories.corpus import (
+    TenderAuxRepository,
+    TenderDetailRepository,
+    TenderDocumentRefRepository,
+    TenderRepository,
+)
 from app.repositories.intelligence import ObservationRepository
-from app.repositories.understanding import CompanyUnderstandingRepository
 from app.repositories.work import RunRepository
 from app.services.jobs import JobService
 from app.services.workflow import WorkflowService
 
 CPPP_CODE = "cppp"
 SWEEP_KIND = "sweep_portal"
-RUN_KIND = "scrape_portal"
+#: The run endpoints predate the feed and still exist for the page that polls
+#: them. A run *is* a sweep now: there is one way to read the portal, and the
+#: corpus pass is it.
+RUN_KIND = SWEEP_KIND
 CLASSIFY_KIND = "classify_corpus"
 _SAFE_ID = re.compile(r"[^a-z0-9]+")
 
@@ -92,6 +95,19 @@ def _amount(value: str | None) -> Decimal | None:
     return amount if amount > 0 else None
 
 
+def _json_safe(value: Any) -> Any:
+    """A mapped payload as JSONB can hold it.
+
+    The parse keeps real instants and decimals so the columns beside it are
+    typed; the stored evidence is JSON, where an instant is an ISO string and a
+    decimal is its exact digits. Nothing is rounded and nothing is dropped.
+    """
+
+    if value is None:
+        return None
+    return json.loads(json.dumps(value, default=str))
+
+
 def dedupe_key_for(
     *,
     portal_code: str,
@@ -130,20 +146,26 @@ class DiscoveryService:
 
     def _portal(self) -> Portal:
         portal = self.session.scalar(select(Portal).where(Portal.code == CPPP_CODE))
+        base_url = getattr(self.settings, "portal_base_url", None)
         if portal is None:
             portal = Portal(
                 code=CPPP_CODE,
                 name="Central Public Procurement Portal",
-                base_url="https://eprocure.gov.in",
+                base_url=base_url or "https://etenders.gov.in",
             )
             self.session.add(portal)
             self.session.flush()
+        elif base_url and portal.base_url != base_url:
+            # The portal moved from the old JSP host to GePNIC 2.x; the code
+            # stays (it is part of the dedupe key of every stored row) but the
+            # address people click must be the one we actually read.
+            portal.base_url = base_url
         return portal
 
     def status(self) -> dict[str, Any]:
         last_run = self.session.scalar(
             select(Job)
-            .where(Job.kind == "scrape_portal")
+            .where(Job.kind == RUN_KIND)
             .order_by(Job.created_at.desc())
             .limit(1)
         )
@@ -157,8 +179,8 @@ class DiscoveryService:
         )
         source_count = int(
             self.session.scalar(
-                select(func.count(func.distinct(DiscoveryCandidate.url))).where(
-                    DiscoveryCandidate.kind == "source"
+                select(func.count(func.distinct(Tender.portal_id))).where(
+                    Tender.deleted_at.is_(None)
                 )
             )
             or 0
@@ -172,34 +194,45 @@ class DiscoveryService:
             "source_count": source_count,
             "sweep": self.sweep_status(),
             "caps": {
-                "max_notices": self.settings.agent_walk_max_notices,
-                "max_notices_per_org": self.settings.agent_walk_max_notices_per_org,
-                "max_pages": self.settings.agent_walk_max_pages,
-                "max_org_pages": self.settings.agent_walk_max_org_pages,
-                "max_tenders": self.settings.discovery_max_tenders,
+                # A pass is measured in listing pages now: one captcha buys a
+                # fixed number of calls and a page is the portal's own maximum
+                # of seventy rows, so a page is the honest unit.
+                "page_size": self.settings.portal_page_size,
+                "max_pages": self.settings.sweep_max_pages,
                 "interval_hours": self.settings.scrape_interval_hours,
             },
         }
 
     def list_sources(self, *, limit: int = 100) -> list[dict[str, Any]]:
+        """The portals the corpus came from, newest read first.
+
+        The feed reads a listing endpoint rather than walking a directory of
+        index pages, so a source here is a portal with stored tenders, not a
+        page: ``seen_count`` is how many notices it gave the corpus and
+        ``last_seen_at`` is the most recent read of any of them.
+        """
+
         rows = self.session.execute(
             select(
-                DiscoveryCandidate.url,
-                func.max(DiscoveryCandidate.last_seen_at),
-                func.count(DiscoveryCandidate.id),
-                func.max(DiscoveryCandidate.reason),
+                Portal.code,
+                Portal.name,
+                Portal.base_url,
+                func.max(Tender.updated_at),
+                func.count(Tender.id),
             )
-            .where(DiscoveryCandidate.kind == "source")
-            .group_by(DiscoveryCandidate.url)
-            .order_by(func.max(DiscoveryCandidate.last_seen_at).desc())
+            .join(Tender, Tender.portal_id == Portal.id)
+            .where(Tender.deleted_at.is_(None))
+            .group_by(Portal.id, Portal.code, Portal.name, Portal.base_url)
+            .order_by(func.count(Tender.id).desc())
             .limit(limit)
         ).all()
         return [
             {
-                "url": row[0],
-                "last_seen_at": row[1],
-                "seen_count": row[2],
-                "reason": row[3],
+                "url": row[2] or row[0],
+                "name": row[1],
+                "last_seen_at": row[3],
+                "seen_count": row[4],
+                "reason": None,
             }
             for row in rows
         ]
@@ -208,12 +241,12 @@ class DiscoveryService:
         self, company_id: uuid.UUID, *, limit: int = 50
     ) -> list[Job]:
         return self.jobs.list_visible(
-            company_id, kind="scrape_portal", limit=limit
+            company_id, kind=RUN_KIND, limit=limit
         )
 
     def get_run(self, job_id: uuid.UUID, company_id: uuid.UUID) -> Job:
         job = self.jobs.get_visible(job_id, company_id)
-        if job.kind != "scrape_portal":
+        if job.kind != RUN_KIND:
             raise BadRequest("That job is not a discovery run.")
         return job
 
@@ -238,8 +271,8 @@ class DiscoveryService:
         """Ask a sweep to stop at the next page boundary.
 
         The worker checks the row on every step, so the sweep stops before it
-        reads another page or opens another organisation. Everything already
-        stored stays stored: a cancelled sweep is progress, not a rollback.
+        reads another page. Everything already stored stays stored: a
+        cancelled sweep is progress, not a rollback.
         """
 
         job = self.get_sweep(job_id, company_id)
@@ -260,18 +293,6 @@ class DiscoveryService:
         )
         if active:
             return active[0], False
-        if self.jobs.list_visible(
-            company.id,
-            states=["queued", "running", "needs_you"],
-            kind=RUN_KIND,
-            limit=1,
-        ):
-            # One browser at a time. Two runs would fight over the same portal
-            # session and both would see half of it.
-            raise Conflict(
-                "Run discovery is using the browser right now. Wait for it to "
-                "finish or cancel it, then start the sweep."
-            )
         job, created = self.jobs.enqueue(
             kind=SWEEP_KIND,
             company_id=company.id,
@@ -309,8 +330,11 @@ class DiscoveryService:
             "last_summary": summary,
             "due": self.jobs.scheduler_due(),
             "caps": {
-                "max_organisations": self.settings.sweep_max_organisations,
-                "max_pages_per_org": self.settings.sweep_max_pages_per_org,
+                # The feed is a paged POST, so the caps are pages, not
+                # organisations: one captcha buys a fixed number of calls, and a
+                # page is the server's own maximum of 70 rows.
+                "page_size": self.settings.portal_page_size,
+                "max_pages": self.settings.sweep_max_pages,
                 "interval_hours": self.settings.scrape_interval_hours,
             },
         }
@@ -360,67 +384,16 @@ class DiscoveryService:
     def start_run(
         self, *, company: Company, user: User
     ) -> tuple[Job, bool]:
-        if not self.settings.discovery_enabled:
-            raise ServiceUnavailable(
-                "Tender discovery is not installed in this deployment."
-            )
-        companies = list(
-            self.session.scalars(
-                select(Company).where(Company.is_active.is_(True))
-            ).all()
-        )
-        has_work_terms = False
-        understanding = CompanyUnderstandingRepository(self.session)
-        for row in companies:
-            terms = company_terms(
-                company_profile_dict(
-                    row,
-                    understanding_terms=understanding_terms_from_rows(
-                        understanding.confirmed_capabilities(row.id),
-                        understanding.confirmed_experiences(row.id),
-                    ),
-                )
-            )
-            if (
-                terms["understanding"]
-                or terms["keywords"]
-                or terms["capability"]
-            ):
-                has_work_terms = True
-                break
-        if not has_work_terms:
-            raise BadRequest(
-                "Add at least one sector, service or keyword, or confirm a "
-                "capability from your company profile, before running discovery."
-            )
+        """Queue a discovery pass.
 
-        active = self.jobs.list_visible(
-            company.id,
-            states=["queued", "running", "needs_you"],
-            kind=RUN_KIND,
-            limit=1,
-        )
-        if active:
-            return active[0], False
-        if self.jobs.list_visible(
-            company.id,
-            states=["queued", "running", "needs_you"],
-            kind=SWEEP_KIND,
-            limit=1,
-        ):
-            raise Conflict(
-                "A portal sweep is using the browser right now. Wait for it to "
-                "finish or stop it, then run discovery."
-            )
+        This is the same job as :meth:`start_sweep`. It used to be a
+        profile-first browser walk; the portal's feed is now the only way to
+        read the list, so a second code path would only disagree with the first
+        about what is on the portal. The name and its endpoint stay because the
+        page polls them.
+        """
 
-        job, created = self.jobs.enqueue(
-            kind="scrape_portal",
-            company_id=company.id,
-            lane="browser",
-            priority=50,
-            payload={"requested_by": str(user.id)},
-        )
-        return job, created
+        return self.start_sweep(company=company, user=user)
 
     # -- ingestion --------------------------------------------------------
 
@@ -507,6 +480,7 @@ class DiscoveryService:
                 key: notice.get(key)
                 for key in (
                     "tender_id",
+                    "work_item_id",
                     "reference_number",
                     "closing_date",
                     "publishing_date",
@@ -645,22 +619,28 @@ class DiscoveryService:
         )
         try:
             tender, created = self.tenders.upsert(values, dedupe_key=dedupe_key)
-            self.tenders.upsert_locator(
-                tender.id,
-                {
-                    "portal_id": portal.id,
-                    "portal_tender_id": values.get("portal_tender_id"),
-                    "reference": values.get("reference"),
-                    "organisation_chain": values.get("organisation_chain"),
-                    "work_title": values.get("work_title"),
-                    "published_on": (
-                        values["published_at"].date()
-                        if values.get("published_at") is not None
-                        else None
-                    ),
-                    "last_verified_at": utcnow(),
-                },
+            locator_values = {
+                "portal_id": portal.id,
+                "portal_tender_id": values.get("portal_tender_id"),
+                "reference": values.get("reference"),
+                "organisation_chain": values.get("organisation_chain"),
+                "work_title": values.get("work_title"),
+                "published_on": (
+                    values["published_at"].date()
+                    if values.get("published_at") is not None
+                    else None
+                ),
+                "last_verified_at": utcnow(),
+            }
+            # The row's opaque handle is how the detail call asks about this
+            # tender. It is refreshed on every sighting and never sent as None:
+            # a read without a handle must not wipe the one already stored.
+            work_item_id = (
+                extraction.normalize_text(str(notice.get("work_item_id") or "")) or None
             )
+            if work_item_id:
+                locator_values["portal_work_item_id"] = work_item_id
+            self.tenders.upsert_locator(tender.id, locator_values)
             # A new read may be a corrigendum. It is only ever a proposal;
             # a human confirms or rejects it later.
             WorkflowService(self.session).propose_lineage(
@@ -695,127 +675,194 @@ class DiscoveryService:
             raise
         return tender, created, None
 
-    def ingest_walk(
+    def save_detail(
         self,
-        result: WalkResult,
+        tender: Tender,
+        read: Any,
         *,
-        run_id: uuid.UUID | None = None,
-    ) -> dict[str, Any]:
-        for candidate in result.candidates:
-            self.record_candidate(
-                run_id=run_id,
-                url=str(candidate.get("url") or ""),
-                kind=str(candidate.get("kind") or "tender_candidate"),
-                outcome=str(candidate.get("outcome") or "rejected"),
-                reason=candidate.get("reason"),
-                listing_url=candidate.get("listing_url"),
-            )
-            # A stored notice is recorded with its tender id by
-            # ``ingest_notice``; the candidate row is only the page-level
-            # summary. Everything else - a row rejected by the gate, a notice
-            # whose page would not open, a terminal bidding cycle - is a
-            # sighting in its own right and belongs in the trail.
-            if str(candidate.get("kind") or "tender_candidate") != "tender_candidate":
-                continue
-            outcome = str(candidate.get("outcome") or "rejected")
-            if outcome == "stored":
-                continue
-            reason = candidate.get("reason")
-            if outcome == "rejected" and reason and "terminated" in reason.lower():
-                outcome = "terminated"
-            if outcome in ("rejected", "unreadable", "terminated", "missing"):
-                self._observe(
-                    candidate,
-                    outcome=outcome,
-                    run_id=run_id,
-                    reason=reason,
-                )
-        self.session.commit()
+        commit: bool = False,
+    ) -> tuple[bool, list[str]]:
+        """Store one detail read, once per tender.
 
-        stored = 0
-        updated = 0
-        rejected = 0
-        for notice in result.notices:
-            tender, created, reason = self.ingest_notice(notice, run_id=run_id)
-            if tender is None:
-                rejected += 1
-            elif created:
-                stored += 1
-            else:
-                updated += 1
-        return {
-            "stored": stored,
-            "updated": updated,
-            "rejected": rejected,
-            "rows_seen": result.rows_seen,
-            "pages_walked": result.pages_walked,
-            "shortlisted": result.shortlisted,
-            "notices_read": len(result.notices),
-            "terminated": result.terminated,
-            "unreadable": self._unreadable(result),
-            "organisations": [
+        The detail is the portal's own structured statement about a tender, so
+        it is a *fuller* read than the listing row: a field it states replaces
+        what the row said, a field it leaves blank leaves the row's value alone,
+        and nothing is emptied. It is read once — a second call would repeat the
+        same content, and the portal publishes a changed notice under a new
+        ``tenderId`` rather than editing this one.
+
+        Returns ``(stored, notes)``. ``stored`` is false when a detail already
+        existed, which is the caller's signal that the portal does not need
+        asking again.
+        """
+
+        details = TenderDetailRepository(self.session)
+        if details.exists(tender.id):
+            return False, [
+                "This tender already has its detail; it is read once and "
+                "never fetched again."
+            ]
+
+        notes = self._write_detail(tender, read)
+        if commit:
+            self.session.commit()
+        return True, notes
+
+    def refresh_detail(
+        self,
+        tender: Tender,
+        read: Any,
+        *,
+        commit: bool = False,
+    ) -> tuple[str, list[str]]:
+        """Re-read one tender's detail because a human asked, not because a pass did.
+
+        The nightly pass reads a detail once and never again; a *recheck* is the
+        one case where a second read is the point. The portal publishes a change
+        as a new ``tenderId``, so the two honest outcomes are:
+
+        * the same tender id, the same content — nothing changed, and the
+          locator records that the source was verified now;
+        * the same tender id, different content — the detail row is updated, the
+          fields the portal states are applied, and a snapshot is captured so
+          the change is reviewable.
+
+        A different tender id is not a change to this tender: it is a new tender,
+        and the sweep will store it. Nothing is written for it here.
+
+        Returns ``(outcome, notes)`` where outcome is ``unchanged``, ``changed``
+        or ``stored``.
+        """
+
+        notes = list(read.notes)
+        details = TenderDetailRepository(self.session)
+        existing = details.get(tender.id)
+        if existing is None:
+            notes = self._write_detail(tender, read)
+            if commit:
+                self.session.commit()
+            return "stored", notes
+
+        digest = hashlib.sha256(
+            json.dumps(_json_safe(read.raw), sort_keys=True).encode("utf-8")
+        ).hexdigest()
+        if digest == existing.content_sha256:
+            self.tenders.upsert_locator(
+                tender.id,
                 {
-                    "name": row.name,
-                    "rows_seen": row.rows_seen,
-                    "shortlisted": row.shortlisted,
-                    "notices": row.notices,
-                    "stopped": row.stopped,
-                }
-                for row in result.organisations
-            ],
-            "stopped_early": result.stopped_early,
-        }
+                    "portal_work_item_id": read.work_item_id,
+                    "portal_tender_id": tender.portal_tender_id,
+                    "last_verified_at": utcnow(),
+                },
+            )
+            if commit:
+                self.session.commit()
+            notes.append(
+                "The portal states the same detail as the stored read; nothing "
+                "changed."
+            )
+            return "unchanged", notes
 
-    @staticmethod
-    def _unreadable(result: WalkResult) -> int:
-        return sum(
-            1
-            for item in result.candidates
-            if item.get("kind") == "tender_candidate"
-            and item.get("outcome") == "unreadable"
+        existing.content = _json_safe(read.content)
+        existing.qualification = _json_safe(read.qualification)
+        existing.qualification_stated = bool(read.qualification_stated)
+        existing.raw_content = _json_safe(read.raw)
+        existing.raw_qualification = _json_safe(read.raw_qualification)
+        existing.content_sha256 = digest
+        existing.fetched_at = utcnow()
+
+        for field, value in read.values.items():
+            if value is None:
+                continue
+            setattr(tender, field, value)
+        tender.updated_at = utcnow()
+
+        self.tenders.upsert_locator(
+            tender.id,
+            {
+                "portal_work_item_id": read.work_item_id,
+                "portal_tender_id": tender.portal_tender_id,
+                "last_verified_at": utcnow(),
+            },
+        )
+        TenderDocumentRefRepository(self.session).replace_for_tender(
+            tender.id, [file.as_row() for file in read.files]
+        )
+        if read.covers:
+            TenderAuxRepository(self.session).replace_covers(
+                tender.id, "v1", [cover.as_row() for cover in read.covers]
+            )
+        WorkflowService(self.session).capture_snapshot(
+            tender.id,
+            company_id=None,
+            actor_user_id=None,
+            commit=False,
+        )
+        notes.append("The portal states a different detail; the tender was updated.")
+        if commit:
+            self.session.commit()
+        return "changed", notes
+
+    def _write_detail(self, tender: Tender, read: Any) -> list[str]:
+        """Write one detail read onto the tender and its related rows."""
+
+        notes = list(read.notes)
+        TenderDetailRepository(self.session).add(
+            {
+                "tender_id": tender.id,
+                "work_item_id": read.work_item_id,
+                "portal_tender_id": read.portal_tender_id,
+                "content": _json_safe(read.content),
+                "qualification": _json_safe(read.qualification),
+                "qualification_stated": bool(read.qualification_stated),
+                "raw_content": _json_safe(read.raw),
+                "raw_qualification": _json_safe(read.raw_qualification),
+                "content_sha256": hashlib.sha256(
+                    json.dumps(_json_safe(read.raw), sort_keys=True).encode("utf-8")
+                ).hexdigest(),
+                "fetched_at": utcnow(),
+            }
         )
 
+        for field, value in read.values.items():
+            if value is None:
+                continue
+            setattr(tender, field, value)
+        # The detail outranks a listing row, so a later sweep may not downgrade
+        # the provenance of what is now a structured portal read.
+        tender.extracted_from = "tender_detail"
+        tender.updated_at = utcnow()
 
-def union_profile(
-    companies: list[Company],
-    understanding_terms: dict[uuid.UUID, list[str]] | None = None,
-) -> dict[str, Any]:
-    """The crawl target is the union of the active company profiles.
-
-    The corpus is global. The union only decides which organisations and list
-    rows are worth spending a notice on; it is never used as a storage filter.
-    Only human-confirmed capability/experience phrases join the declared
-    profile. Raw words harvested from an about-company PDF are not included:
-    they are evidence for a human to confirm, not a work claim.
-    """
-
-    understanding_terms = understanding_terms or {}
-    merged: dict[str, Any] = {
-        "products_services": [],
-        "sectors": [],
-        "preferences": {
-            "keywords": [],
-            "sectors": [],
-            "regions": [],
-            "understanding": [],
-        },
-        "regions": [],
-        "understanding": [],
-    }
-    for company in companies:
-        profile = company_profile_dict(
-            company, understanding_terms=understanding_terms.get(company.id)
+        self.tenders.upsert_locator(
+            tender.id,
+            {
+                "portal_work_item_id": read.work_item_id,
+                "portal_tender_id": tender.portal_tender_id,
+                "last_verified_at": utcnow(),
+            },
         )
-        for key in ("products_services", "sectors", "regions", "understanding"):
-            merged[key].extend(profile.get(key) or [])
-        prefs = profile.get("preferences") or {}
-        for key in ("keywords", "sectors", "regions", "understanding"):
-            merged["preferences"][key].extend(prefs.get(key) or [])
-    for key in ("products_services", "sectors", "regions", "understanding"):
-        merged[key] = list(dict.fromkeys(merged[key]))
-    for key in ("keywords", "sectors", "regions", "understanding"):
-        merged["preferences"][key] = list(
-            dict.fromkeys(merged["preferences"][key])
+        TenderDocumentRefRepository(self.session).replace_for_tender(
+            tender.id, [file.as_row() for file in read.files]
         )
-    return merged
+        if read.covers:
+            # The portal's own cover table is the expected-document list the
+            # checklist and the readiness score read.
+            TenderAuxRepository(self.session).replace_covers(
+                tender.id, "v1", [cover.as_row() for cover in read.covers]
+            )
 
+        WorkflowService(self.session).capture_snapshot(
+            tender.id,
+            company_id=None,
+            actor_user_id=None,
+            commit=False,
+        )
+        notes.append(
+            f"Stored the portal's detail: {len(read.files)} file(s) listed, "
+            f"{len(read.covers)} cover(s)."
+        )
+        if not read.qualification_stated:
+            notes.append(
+                "The portal stated no qualification criteria for this tender."
+            )
+        return notes

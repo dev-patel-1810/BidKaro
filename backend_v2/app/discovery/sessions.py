@@ -54,24 +54,7 @@ class FetchSession:
     extracted: set[str] = field(default_factory=set)
 
 
-@dataclass(slots=True)
-class WalkSession:
-    """A portal walk that is waiting for a human in its own browser.
-
-    The walk is restarted from the directory after the human answers, in the
-    same browser, so the portal recognises the session. ``answered_challenges``
-    counts the handoffs already made: a second challenge is reported rather
-    than parked again, because the software never loops on a captcha.
-    """
-
-    job_id: uuid.UUID
-    driver: BrowserDriver
-    lane: "SessionLane | None" = None
-    created_at: float = 0.0
-    answered_challenges: int = 0
-
-
-SessionRecord = FetchSession | WalkSession
+SessionRecord = FetchSession
 
 
 class SessionLane:

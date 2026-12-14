@@ -72,6 +72,27 @@ class JobContext:
             job = JobRepository(session).get(self.job_id)
             return job is None or job.state == "cancelled"
 
+    def progress(self, metrics: dict[str, Any]) -> None:
+        """Record the live counters of this run without touching its state.
+
+        A listing sweep is plain HTTP, so there is no window to watch: its own
+        numbers are the report, and they are written after every page so a page
+        that is polling can say "read 4 pages, stored 96 new" while it works.
+        A failed write is dropped, because reporting must never stop a pass.
+        """
+
+        if self.run_id is None:
+            return
+        try:
+            with self._session_factory() as session:
+                run = session.get(JobRun, self.run_id)
+                if run is None:
+                    return
+                run.metrics = dict(metrics or {})
+                session.commit()
+        except Exception:  # noqa: BLE001 - a progress write is never fatal
+            pass
+
     def park(
         self,
         *,
@@ -259,9 +280,7 @@ class JobRunner:
             )
             session.commit()
         notify_job_closed(kind, job_id)
-        if kind == "scrape_portal" and state in {"done", "partial"}:
-            context.mark_completed()
-        elif kind == "sweep_portal" and state == "done":
+        if kind == "sweep_portal" and state == "done":
             # A full sweep resets the nightly clock; a partial one does not,
             # because it did not cover the directory and is still due.
             context.mark_completed()

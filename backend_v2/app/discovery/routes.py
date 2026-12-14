@@ -143,7 +143,11 @@ def get_discovery_run(
 ) -> JobOut:
     service = DiscoveryService(session)
     job = service.get_run(run_id, context.company.id)
-    return _job_out(job, service.jobs.latest_challenge(job.id))
+    return _job_out(
+        job,
+        service.jobs.latest_challenge(job.id),
+        progress=service.jobs.progress(job.id),
+    )
 
 
 @router.post("/runs/{run_id}/cancel", response_model=JobOut)
@@ -166,12 +170,12 @@ def start_sweep(
     context: AuthContext = Depends(get_auth_context),
     session: Session = Depends(get_db),
 ) -> DiscoveryRunStartOut:
-    """Queue the whole-portal listing sweep; never blocks the request.
+    """Queue a portal listing sweep; never blocks the request.
 
-    This is the corpus builder. It reads the directory and every listing page
-    and stores what it finds, which is why it does not need a profile. Run
-    discovery stays as the profile-first fallback, and the two never run at the
-    same time because they share the one browser.
+    This is the corpus builder. It reads the portal's paged tender list and
+    stores what it finds, which is why it does not need a profile. Run
+    discovery is the same job under its older name, and the two never run at
+    the same time because they share the one browser lane.
     """
 
     service = DiscoveryService(session)
@@ -205,7 +209,11 @@ def get_sweep(
 ) -> JobOut:
     service = DiscoveryService(session)
     job = service.get_sweep(sweep_id, context.company.id)
-    return _job_out(job, service.jobs.latest_challenge(job.id))
+    return _job_out(
+        job,
+        service.jobs.latest_challenge(job.id),
+        progress=service.jobs.progress(job.id),
+    )
 
 
 @router.post("/sweeps/{sweep_id}/cancel", response_model=JobOut)

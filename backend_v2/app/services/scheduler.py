@@ -19,7 +19,7 @@ class Scheduler:
     """The startup catch-up and periodic maintenance loop.
 
     The scheduler is a **job producer**, not a second execution path: it enqueues
-    a ``scrape_portal`` job and the same worker that runs everything else claims
+    a ``sweep_portal`` job and the same worker that runs everything else claims
     it. ``last_completed_run_at`` is global because the corpus is global.
     """
 
@@ -161,11 +161,10 @@ class Scheduler:
 
     def _enqueue_if_due(self) -> bool:
         handlers = get_handlers()
-        # The nightly job is the sweep: it builds the corpus from the portal
-        # itself. Run discovery stays available as a manual, profile-first
-        # fallback, so a deployment that never installed the sweep keeps the
-        # walk on its old schedule.
-        kind = "sweep_portal" if "sweep_portal" in handlers else "scrape_portal"
+        # The nightly job is the sweep: it builds the corpus from the portal's
+        # own listing feed. There is no second discovery path, so the schedule
+        # has exactly one kind to enqueue.
+        kind = "sweep_portal"
         if kind not in handlers:
             # The base has no scraper. Do not enqueue work nobody can run.
             return False
@@ -180,11 +179,9 @@ class Scheduler:
             if not service.scheduler_due():
                 session.rollback()
                 return False
-            if service.jobs.has_active("scrape_portal") or service.jobs.has_active(
-                "sweep_portal"
-            ):
-                # One browser owner at a time: the nightly sweep must not start
-                # under a walk the user is watching, or the other way round.
+            if service.jobs.has_active(kind):
+                # One portal client at a time: a second pass would spend the
+                # same allowance on the same pages.
                 session.rollback()
                 return False
             service.enqueue(

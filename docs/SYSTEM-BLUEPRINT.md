@@ -426,7 +426,7 @@ So the rule is not "run at midnight". It is:
 Stored fact: `last_completed_run_at` - **global**, because the corpus is global.
 It is not per company: a run that fetched the news once has served every company.
 The scheduler is a job producer; the run itself is a `jobs` row of kind
-`scrape_portal`, and the canonical run resource is that job.
+`sweep_portal`, and the canonical run resource is that job.
 
 - Compare against an hour *elapsed*, not against a wall clock: "it's 9am, not midnight" must not block an overdue run.
 - Update it on **completion**, not on start, or one failed run buys 24 more hours of nothing.
@@ -501,7 +501,7 @@ Two possible designs:
 | Who submits | The human, natively | The software fills the portal's own form, once |
 | Fragility | The browser does it correctly | The browser still does it; the code only sets one field and clicks the portal's Submit |
 | Session certainty | Highest | Highest — the answer is submitted in the same browser session that requested the file |
-| Requirement | Headed browser, window raised | Headed browser, window stays minimized |
+| Requirement | Headed browser, window raised | Headed browser, window visible by default; `BLUR_SWEEP_SCREEN=true` minimizes and covers it |
 
 The relay is chosen because the run can keep its window minimized and covered (a person does not have to hunt for a window mid-run), the two pictures tell the user exactly what they are answering, and the submit still happens in the portal's own page. It changes no domain rule: a **human** reads the characters and supplies them; the software never invents, guesses or solves a challenge, and it keeps no copy of the answer.
 
@@ -513,7 +513,7 @@ Non-negotiables for this design:
 - **Release the worker, keep the session.** A `needs_you` job returns its worker thread to the pool but holds the browser session under a bounded lease (`AGENT_CHALLENGE_WAIT_SECONDS`, default 600). The lane row is marked `reserved_for_challenge`, so other browser jobs queue while non-browser jobs continue.
 - **The software never solves a challenge; a human supplies the answer.** `POST /api/jobs/{id}/challenge/answer` carries that answer into the portal's own form once and drops it: there is no answer column, log line, metric or echo, and `POST /api/jobs/{id}/challenge` remains the signal-only path. A rejected answer keeps the same file request pending and shows the portal's *new* picture (bounded retries per link); a portal that never accepts one is reported instead of looped on. The same relay resumes a parked walk: the walk keeps its browser session, restarts from the directory after the answer, and reports a second challenge instead of parking again. An unattended headless run reports the block instead of parking because nobody is there to answer it.
 - **A closed window is a partial, not a retry.** If the human closes the portal window, the session is gone and the page cannot come back. The job records `partial` with one clear note ("the window was closed… start it again"), closes the challenge and does not retry automatically; a driver that swallowed the closed-target error still marks itself lost, so the note never turns into a per-file error. An answered challenge restarts the attempt budget, because a handoff is progress, not a failure.
-- **The window works minimized and covered.** While the software reads the portal the window sits in the taskbar (CDP `windowState: minimized`; a browser with no window falls back to a small 480×360 window) and its content is blurred by the page itself (a CSS `backdrop-filter` cover with a moving sheen, re-applied on every navigation). `reveal` restores it only for a human-driven walk; a fetch challenge never calls it, because the captcha is answered in the app and the screenshot is taken while the window is minimized (verified not blank). The cover is drawn by pseudo-elements, not by a DOM node: it cannot appear in the page text the extractor reads, and clicks pass through it. A minimized window still takes clicks, typing and navigation, so the walk keeps working while it is in the taskbar. The challenge panel shows the captcha picture, the full page screenshot, the answer box and a note that the answer is carried into the portal once and never saved; a rejected answer refreshes the picture.
+- **The window can work minimized and covered.** With `BLUR_SWEEP_SCREEN=true` the window sits in the taskbar (CDP `windowState: minimized`; a browser with no window falls back to a small 480×360 window) and its content is blurred by the page itself (a CSS `backdrop-filter` cover with a moving sheen, re-applied on every navigation). `reveal` restores it only for a human-driven walk; a fetch challenge never calls it, because the captcha is answered in the app and the screenshot is taken from wherever the window is (verified not blank while minimized). The cover is drawn by pseudo-elements, not by a DOM node: it cannot appear in the page text the extractor reads, and clicks pass through it. A minimized window still takes clicks, typing and navigation, so the walk keeps working while it is in the taskbar. The challenge panel shows the captcha picture, the full page screenshot, the answer box and a note that the answer is carried into the portal once and never saved; a rejected answer refreshes the picture. **As built**, the only browser left is the document fetch, and hiding it is now a choice: `BLUR_SWEEP_SCREEN` defaults to **false**, so `driver.watch()` raises the window and leaves it uncovered while the files are pulled (a fetch has to look like work, not like a hung app); `true` restores the minimized-and-covered mode above. The listing sweep and the detail pass open no window at all.
 - **Expiry is honest.** If the lease runs out, the session is dropped and the job records `partial` with "file request expired"; it does not pretend the file arrived.
 - **Never auto-submit, never loop** on a second captcha: park again with the portal's new picture while the retry budget lasts, then report it.
 - **Cancel stops the work, not just the UI.** `POST /api/jobs/{id}/cancel` (and the discovery run cancel) sets the job cancelled, expires its open challenge and closes its browser session. A running walk or fetch sees the cancellation at its next heartbeat (`JobCancelled`) and stops; a parked job is closed at once.
@@ -1966,12 +1966,14 @@ The rewrite order. Each stage is shippable on its own, and each has a test that 
 | **J. Document fetch** | Visible captcha window, per-file gating, partial states, cover-named gaps | Kill the app during a captcha wait → the job resumes; "4 of 5, cover 3 missing" is displayed honestly |
 | **K. Schedule** | 24h + catch-up, refresh-now | The 4–8 ceiling is explained by configuration on screen, not by mystery |
 
-**Status:** Stages A-F, I, J and K are built in `backend_v2` and covered by 70
-tests. Stages G/H remain deferred with §5.11. Stage I adds the visible-window
-challenge handoff to the portal walk; Stage J adds the global document fetch,
-the visible-browser captcha handoff and the cover-table gap report; Stage K adds
-the per-tender source recheck (`POST /api/tenders/{id}/refresh`), while the 24h
-catch-up and refresh-now path share the same `scrape_portal` job.
+**Status:** Stages A-F, I, J and K are built in `backend_v2` and covered by the
+test suite. Stages G/H remain deferred with §5.11. Stage I reads the portal's own
+JSON feed (a cookie-minted session, a paged listing, a one-shot detail read) and
+parks a manual sweep for the portal's captcha picture; Stage J adds the global
+document fetch, the visible-browser captcha handoff and the cover-table gap
+report; Stage K adds the per-tender source recheck
+(`POST /api/tenders/{id}/refresh`), while the 24h catch-up and refresh-now path
+share the same `sweep_portal` job.
 
 **Order rationale:** C before I, because a scraper without a durable job queue will be rebuilt; I before J, because the locator is what lets a fetch happen days later; F before I, because corrigenda lineage must exist before the walk starts producing amendments.
 

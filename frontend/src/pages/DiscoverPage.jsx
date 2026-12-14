@@ -337,6 +337,12 @@ function SweepPanel({ sweep, lastSweep, onStart, onCancel, starting, cancelling 
   const summary = sweepSummary(sweep?.last_summary);
   const active = sweepIsActive(lastSweep);
   const state = lastSweep?.state;
+  // The pass is plain HTTP with no window to watch, so its live counters are
+  // what "seeing it work" means: they are written after every page.
+  const live =
+    typeof lastSweep?.progress?.pages === "number"
+      ? sweepSummary({ metrics: lastSweep.progress })
+      : null;
 
   return (
     <Card>
@@ -370,8 +376,20 @@ function SweepPanel({ sweep, lastSweep, onStart, onCancel, starting, cancelling 
           <>
             <p className="flex items-center gap-2 text-xs text-teal-700 dark:text-teal-300">
               <Spinner className="h-3.5 w-3.5" />
-              {t("discover.sweep.running")}
+              {state === "needs_you"
+                ? t("discover.sweep.waiting")
+                : t("discover.sweep.running")}
             </p>
+            {live ? (
+              <p className="text-sm text-navy-900 dark:text-navy-50">
+                {t("discover.sweep.live", {
+                  pages: live.pages,
+                  rows: live.rows ?? 0,
+                  stored: live.stored ?? 0,
+                  updated: live.updated ?? 0,
+                })}
+              </p>
+            ) : null}
             {/* The cancellation contract, stated where the button is. */}
             <p className="text-xs leading-5 muted">{t("discover.sweep.cancelNote")}</p>
           </>
@@ -384,7 +402,6 @@ function SweepPanel({ sweep, lastSweep, onStart, onCancel, starting, cancelling 
             <p className="mt-1 text-sm text-navy-900 dark:text-navy-50">
               {t("discover.sweep.counts", {
                 pages: summary.pages,
-                organisations: summary.organisations ?? 0,
                 rows: summary.rows ?? 0,
                 stored: summary.stored ?? 0,
                 updated: summary.updated ?? 0,
@@ -794,8 +811,10 @@ export function DiscoverPage() {
   const lastSweep = sweepJob || sweepStatus?.last_sweep || null;
   const sweepActive = sweepIsActive(lastSweep);
 
-  // A sweep is a long job, so the page polls it the way it polls a run, but
-  // there is no challenge to answer: a sweep never parks for a human.
+  // A sweep is a long job, so the page polls it the way it polls a run. A
+  // manual sweep can park for a captcha the reader could not get through, and
+  // the run poller above shows that picture; this poll keeps the panel's
+  // counters and its Stop button current while the pass reads.
   useEffect(() => {
     if (!sweepActive || !lastSweep?.id) return undefined;
     let cancelled = false;
@@ -1112,12 +1131,12 @@ export function DiscoverPage() {
             <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             {t("discover.runNote")}
           </p>
-          {caps.max_notices ? (
+          {caps.page_size ? (
             <p className="text-xs muted">
               {t("discover.caps", {
-                notices: caps.max_notices,
+                rows: caps.page_size,
                 hours: caps.interval_hours ?? "—",
-                defaultValue: `Each run reads up to ${caps.max_notices} notices, every ${caps.interval_hours ?? "—"} hours.`,
+                defaultValue: `A sweep reads ${caps.page_size} tenders per listing page and keeps paging until the list ends, every ${caps.interval_hours ?? "—"} hours.`,
               })}
             </p>
           ) : null}
@@ -1380,7 +1399,9 @@ export function DiscoverPage() {
               >
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <Badge tone="neutral">{t("discover.indexPage")}</Badge>
+                    <Badge tone="neutral">
+                      {source.name || t("discover.indexPage")}
+                    </Badge>
                     <span className="text-[11px] muted">
                       {t("discover.seenCount", {
                         count: source.seen_count,

@@ -194,10 +194,14 @@ export function aiStateLabelKey(state, current = false) {
   return null;
 }
 
-// A sweep is a background job with no human handoff: it is never "needs_you".
+// A sweep is a background job, and until the reader's answers run out it asks
+// nobody for anything. When they do run out, a sweep the user started parks
+// with the portal's own captcha picture and waits exactly like a document
+// fetch does, so a parked sweep is still an active sweep: the panel must keep
+// its Stop button instead of offering a second Start.
 export function sweepIsActive(sweep) {
   const state = sweep?.state;
-  return state === "queued" || state === "running";
+  return state === "queued" || state === "running" || state === "needs_you";
 }
 
 // The counts the worker reported, in the order a reader wants them. Missing
@@ -208,7 +212,6 @@ export function sweepSummary(summary) {
   const count = (value) => (Number.isFinite(Number(value)) ? Number(value) : null);
   return {
     pages: count(metrics.pages),
-    organisations: count(metrics.organisations_walked),
     rows: count(metrics.rows_seen),
     stored: count(metrics.stored),
     updated: count(metrics.updated),

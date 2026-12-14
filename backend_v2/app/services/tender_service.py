@@ -19,6 +19,8 @@ from app.repositories.corpus import (
     DocumentRepository,
     RequirementRepository,
     TenderAuxRepository,
+    TenderDetailRepository,
+    TenderDocumentRefRepository,
     TenderRepository,
     like_pattern,
 )
@@ -747,6 +749,45 @@ class TenderService:
         return {
             "documents": self.documents.count_current(tender_id),
             "requirements": self.requirements.count_active(tender_id),
+        }
+
+    def detail(self, tender_id: uuid.UUID) -> dict[str, Any]:
+        """The portal's own statement about this tender, as stored.
+
+        Read-only: the detail is fetched once by the discovery slice and never
+        re-read here, so this is a database read that can also honestly say
+        "not asked yet". The files it lists are references — the portal's own
+        list — not documents this system holds; opening one costs a captcha
+        per file, which is why nothing here downloads.
+        """
+
+        tender = self.get(tender_id)
+        row = TenderDetailRepository(self.session).get(tender.id)
+        files = TenderDocumentRefRepository(self.session).list_for_tender(tender.id)
+        return {
+            "stored": row is not None,
+            "fetched_at": row.fetched_at if row is not None else None,
+            "work_item_id": row.work_item_id if row is not None else None,
+            "qualification_stated": bool(row.qualification_stated) if row is not None else False,
+            "content": row.content if row is not None else None,
+            "qualification": row.qualification if row is not None else None,
+            "files": [
+                {
+                    "doc_code": ref.doc_code,
+                    "filename": ref.filename,
+                    "doc_type": ref.doc_type,
+                    "source": ref.source,
+                    "description": ref.description,
+                    "size_kb": float(ref.size_kb) if ref.size_kb is not None else None,
+                    "signer": ref.signer,
+                    "signed_on": ref.signed_on,
+                    "cover_no": ref.cover_no,
+                    "cover_type": ref.cover_type,
+                    "zip_name": ref.zip_name,
+                }
+                for ref in files
+            ],
+            "file_count": len(files),
         }
 
     def _record_feedback(

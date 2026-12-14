@@ -20,8 +20,8 @@ from app.repositories.work import (
 from app.services.job_events import notify_job_closed
 
 JOB_KINDS = {
-    "scrape_portal",
     "sweep_portal",
+    "fetch_tender_details",
     "classify_corpus",
     "fetch_documents",
     "refresh_tender",
@@ -135,6 +135,20 @@ class JobService:
     def runs_for(self, job_id: uuid.UUID, company_id: uuid.UUID) -> list[JobRun]:
         self.get_visible(job_id, company_id)
         return self.runs.list_for_job(job_id)
+
+    def progress(self, job_id: uuid.UUID) -> dict | None:
+        """The live counters of a run in flight, or ``None`` when it has none.
+
+        The sweeper writes them after every page, so a polling page can show a
+        long HTTP pass working instead of a spinner with no numbers.
+        """
+
+        run = self.runs.latest_for_job(job_id)
+        if run is None or run.status not in {"running", "needs_you"}:
+            # A finished run's numbers are its own record
+            # (``GET /api/jobs/{id}/runs``), not "live progress".
+            return None
+        return dict(run.metrics or {})
 
     # -- challenges -------------------------------------------------------
 

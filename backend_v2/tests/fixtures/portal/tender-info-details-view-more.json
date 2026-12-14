@@ -1,0 +1,15 @@
+{
+  "showStageTwoDetails": null,
+  "stageTwoCriticalDates": null,
+  "isQcbs": null,
+  "qcbsTemplateName": null,
+  "viewGteQcbsDetails": [],
+  "requiredServiceExperienceDetails": null,
+  "requiredWorkExperienceDetails": null,
+  "requiredResourceDetails": null,
+  "requiredWorkingCapitals": null,
+  "requiredTurnoverDetails": null,
+  "requiredBidCapacity": null,
+  "otherFactorDetails": null,
+  "twoStageWorkItemDoc": []
+}

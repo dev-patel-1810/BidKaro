@@ -76,8 +76,9 @@ initial migration `0001_initial` and `0002_otp_payload` are the transcription.
 5. **Sources and rejected candidates are rows, not counts.**
    `discovery_candidates(id, run_id, url, kind, outcome, reason, listing_url,
    first_seen_at, last_seen_at)`; `kind ∈ source|tender_candidate`,
-   `outcome ∈ stored|rejected|unreadable|unlinked`. `GET /api/discovery/sources`
-   reads `kind='source'`.
+   `outcome ∈ stored|rejected|unreadable|unlinked`. The feed reads one listing
+   endpoint per portal, so `GET /api/discovery/sources` describes the portals
+   that actually hold tenders rather than reading `kind='source'` rows.
 6. **Cross-portal duplicates are accepted.** Add non-unique `cross_portal_key`
    (normalised reference + closing date + title hash) for "also on the state
    portal"; never auto-merge.
@@ -131,7 +132,7 @@ initial migration `0001_initial` and `0002_otp_payload` are the transcription.
     fresh email code; a code-only user must set a password before disabling
     code sign-in.
 19. **Jobs are canonical.** `/api/discovery/runs/{id}` is a thin alias for
-    `/api/jobs/{id}` filtered to `kind='scrape_portal'`; reporting rows are
+    `/api/jobs/{id}` filtered to `kind='sweep_portal'`; reporting rows are
     addressed at `/api/jobs/{id}/runs`. One id space in the UI.
 20. **Global annotation is advisory.** `PATCH /api/requirements/{id}` may set
     only `needs_review`, `rejected` or `accepted_ocr`, never `verified`, and is

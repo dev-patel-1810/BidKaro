@@ -264,6 +264,22 @@ def get_tender(
     )
 
 
+@router.get("/{tender_id}/detail")
+def get_tender_detail(
+    tender_id: uuid.UUID,
+    context: AuthContext = Depends(get_auth_context),
+    session: Session = Depends(get_db),
+) -> dict:
+    """What the portal itself stated about this tender, once it has been read.
+
+    ``stored: false`` means the detail has not been read yet — which is not the
+    same as the portal stating nothing. The files are the portal's own list;
+    fetching one is a separate, captcha-gated action.
+    """
+
+    return TenderService(session).detail(tender_id)
+
+
 @router.get("/{tender_id}/similarity")
 def get_tender_similarity(
     tender_id: uuid.UUID,

@@ -1,0 +1,8 @@
+{
+  "status-code": 400,
+  "flag": "1",
+  "error": "VALIDATION FAILED",
+  "error-details": {
+    "captcha": "Invalid CAPTCHA"
+  }
+}

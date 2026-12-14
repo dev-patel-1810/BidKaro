@@ -140,28 +140,37 @@ from a shipped build.
 | Method | Path | Purpose | Notes |
 |---|---|---|---|
 | GET | `/api/discovery/status` | last run, last completed at, config caps | powers "scraped 6 min ago"; caps explain a short run; the embedded `sweep` object is the nightly sweep's status (see below) |
-| POST | `/api/discovery/runs` | **start a run** | **202** immediately with `{job, created}`; one live run per company; the crawl scope is the union of active profiles, the corpus is global; **409** while a sweep holds the browser |
-| GET | `/api/discovery/runs/{id}` | progress: counters + state | thin alias for `GET /api/jobs/{id}` filtered to `kind='scrape_portal'` |
+| POST | `/api/discovery/runs` | **start a run** | **202** immediately with `{job, created}`; one live run per company; this is the same `sweep_portal` job as `/sweeps` under its older name, and needs no profile because the corpus is global; **409** while a sweep holds the browser lane |
+| GET | `/api/discovery/runs/{id}` | progress: counters + state | thin alias for `GET /api/jobs/{id}` filtered to `kind='sweep_portal'` |
 | POST | `/api/discovery/runs/{id}/cancel` | stop cleanly at a step boundary | |
 | GET | `/api/discovery/runs` | history | |
-| POST | `/api/discovery/sweeps` | **start the whole-portal listing sweep** | **202** with `{job, created}`; reads the directory and every listing page, one organisation at a time, staleness order, commits per page; needs no profile; **409** while run discovery is live; one live sweep per company |
+| POST | `/api/discovery/sweeps` | **start the portal listing sweep** | **202** with `{job, created}`; reads the portal's paged tender list and commits one page at a time; needs no profile; **409** while run discovery is live; one live sweep per company |
 | GET | `/api/discovery/sweeps` | sweep history | newest first |
-| GET | `/api/discovery/sweeps/{id}` | one sweep's state | never `needs_you`: a challenge stops a sweep and it keeps what it read |
+| GET | `/api/discovery/sweeps/{id}` | one sweep's state | a **manual** sweep parks as `needs_you` when the reader's answers run out, with the portal's captcha picture, and resumes when the answer arrives; an unattended sweep never parks: it reports the wall, stops and keeps what it read |
 | POST | `/api/discovery/sweeps/{id}/cancel` | stop at the next page boundary | every page already committed is kept; cancelling is progress, not a rollback |
 | POST | `/api/discovery/classify` | queue the labelling + verdict pass | **202** with `{job, created}`; idempotent per row (`rules_version` + content hash); safe to call at any time; a second request returns the queued job |
 | GET | `/api/discovery/review` | the automatic AI review's state | `{enabled, running, state, total, judged, remaining, counts, updated_at, next_at, budget, digest}`; reads one `app_state` row and two job lookups, never the gate or a model, so a page can poll it; `running` is true while a `drain_similarity` or `judge_tender_similarity` job is active; `counts` is the last recorded queue snapshot (`pending`/`unsure`/`hidden`/`parked`/`kept`; `pending` is a real queue, `unsure` is a settled "could not tell" the drain never re-asks); `budget` is `{enabled, hour_limit, day_limit, global_hour_limit, global_day_limit, hour_used, day_used, global_hour_used, global_day_used, hour_remaining, day_remaining, global_hour_remaining, global_day_remaining, hour_resets_at, day_resets_at, paused, paused_reason, resets_at}`, where `paused_reason` is `company_hourly`/`company_daily`/`global_hourly`/`global_daily` and `resets_at` is the window that lifts it; `digest` is `{pending, threshold, due_at, due}`, the learned-note batch |
 | POST | `/api/discovery/similarity` | queue the closed-label work comparison | **202** with `{job, created}`; body `{tender_ids}` (bounded) or empty for the first page; only tenders this company has a verdict for are judged; the model is never shown the rules tier or bucket; a second request returns the active job instead of stacking; a row is re-judged when its brief, its notice or the decided pair its note references changed, because all three are part of the input hash; **422** when there is nothing visible or no usable brief/capability term |
-| GET | `/api/discovery/sources` | pages stored as `discovery_candidates.kind='source'` | URLs and last-seen times; never listed as tenders |
+| GET | `/api/discovery/sources` | the portals the corpus came from | `{items: [{url, name, last_seen_at, seen_count, reason}]}`; the feed reads one listing endpoint per portal, so a source is a portal (with `seen_count` tenders and the most recent read) rather than an index page; never listed as a tender |
 | GET | `/api/jobs/{id}/runs` | reporting rows for a job | canonical run resource is the job |
 
 The sweep's `GET /api/discovery/status` object is
 `{last_sweep, last_summary, due, caps}`. `last_summary` is what the worker
-reported (`state`, `metrics` with `pages`, `rows_seen`,
-`organisations_walked`, `stored`, `updated`, `rejected`, and `notes`), so a page
-can say "read 41 list pages, stored 96 new" instead of showing only a state.
-Only a fully `done` sweep resets the nightly clock; a `partial` (a challenge, an
-unreadable organisation, a cancellation) does not, so the next scheduler tick
-tries again.
+reported (`state`, `metrics` with `pages`, `rows_seen`, `stored`, `updated`,
+`rejected`, `duplicates`, `reread_pages`, the captcha counts and `notes`), so a
+page can say "read 41 list pages, stored 96 new" instead of showing only a
+state.
+`caps` is `{page_size, max_pages, interval_hours}`: a pass is counted in listing
+pages, each page being the portal's own maximum of 70 rows. A pass that runs out
+of allowance (`stopped: "limited"`), has its captcha answers refused
+(`stopped: "strikes"`) or is asked for a captcha with nobody able to answer
+(`stopped: "challenge"`) is `partial` and keeps every page it stored. A
+**manual** sweep may instead park as `needs_you` with the portal's own captcha
+picture once the development reader's answers run out; the answer arrives through
+`POST /api/jobs/{id}/challenge/answer` and the pass resumes at the offset it was
+refused on. A scheduled pass has nobody to ask, so it reports the wall.
+Only a fully `done` sweep resets the nightly clock; a `partial` (a challenge, a
+refused answer, a cancellation) does not, so the next scheduler tick tries again.
 
 ## Tenders
 
@@ -392,12 +401,21 @@ its own job contract.
 
 **Shape.** Lists return `{items, next}`. A job carries `id`, `company_id`,
 `kind`, `lane`, `state`, `priority`, `payload`, `attempts`, `max_attempts`,
-`last_error`, `run_after`, `started_at`, `finished_at`, `created_at`,
+`last_error`, `progress`, `run_after`, `started_at`, `finished_at`, `created_at`,
 `updated_at` and, when one exists, the latest `challenge`
 (`id`, `kind`, `image_url`, `context`, `state`, `opened_at`, `expires_at`,
 `answered_at`). A `challenge` never carries an answer; `context` may carry
 `instructions`, `document`, `screenshot_url` (the full page) and
 `answer_rejected`.
+
+`progress` is the live counter block of the run in flight, written after every
+stored page so a long pass can be watched: `pages`, `rows_seen`, `stored`,
+`updated`, `rejected`, `duplicates`, `reread_pages`, `total_available` (null
+when the portal states no count), `last_offset`, `next_offset`, `resumed_from`,
+`last_offset`, `next_offset`, `resumed_from`, `captchas_drawn`,
+`captcha_answers`, `strikes`, `stopped`. It is `null` before a run starts, a
+block written while pages are still being read says `stopped: "running"`, and
+the finished numbers are the run row's own `metrics` (`GET /api/jobs/{id}/runs`).
 
 **Visibility.** A system job has `company_id = null` and is visible to every
 authenticated company (discovery is global). A company job is visible only to

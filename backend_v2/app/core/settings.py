@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -168,6 +169,57 @@ class Settings(BaseSettings):
     doc_fetch_auto_on: bool = False
     doc_fetch_max_parallel: int = Field(default=1, ge=1, le=1)
 
+    # Reading the portal captcha. Off by default, and a development aid only:
+    # the rule that the software never solves a challenge is narrowed here, not
+    # repealed. The reader produces a guess; a human still confirms it.
+    #   captcha_ocr_enabled  - run the reader at all
+    #   captcha_ocr_autofill - type the guess into the box (never submits)
+    #   captcha_ocr_autosubmit - send the guess without a human, confident or
+    #                            not, until `captcha_max_strikes` refusals stop
+    #                            the run; requires autofill and a non-production
+    #                            build
+    captcha_ocr_enabled: bool = False
+    captcha_ocr_autofill: bool = False
+    captcha_ocr_autosubmit: bool = False
+    captcha_ocr_bank_path: Path = Path("./storage/captcha_bank.json")
+    #: The leash on the automatic path: a refused answer is a strike, and the
+    #: reader stops at this many. The run does not: a person is asked to read the
+    #: picture (see ``human_strikes``), and only then does the pass end.
+    captcha_max_strikes: int = Field(default=3, ge=1)
+
+    # The only browser left in discovery is the document fetch, because the
+    # portal ties a file to the session that opened the notice. While it reads,
+    # the window is minimized and covered so a restored window shows BidKaro's
+    # loading state rather than the portal. False (the default) leaves the
+    # window where it is, uncovered, so a person can watch the fetch work.
+    blur_sweep_screen: bool = False
+
+    # The portal's JSON API. The browser is not needed for any of it: one
+    # unauthenticated call is the whole entry ticket, and the rest is ordinary
+    # HTTP carrying the session cookie it returns. Paths are relative to the
+    # base URL, so a portal that moves its service root is a setting, not a
+    # code change.
+    portal_base_url: str = "https://etenders.gov.in"
+    portal_mint_path: str = "/nggepnic_home_service/home/getToken"
+    portal_timeout_seconds: int = Field(default=30, ge=1)
+    # The tender detail is a POST by work item id and is not metered: it has
+    # never drawn a captcha, from a bare client or from a second page. Both
+    # halves are settings because the portal owns its own paths.
+    portal_detail_path: str = "/nggepnic_home_service/home/tender-info-details"
+    portal_detail_more_path: str = (
+        "/nggepnic_home_service/home/tender-info-details-view-more"
+    )
+    # The server's own cap on a listing page. Asking for more is a validation
+    # error, and asking for less wastes the allowance: one captcha buys a fixed
+    # number of calls, so a bigger page is strictly more corpus per answer.
+    portal_page_size: int = Field(default=70, ge=1, le=70)
+    #: How many listing pages one pass may read. 0 means the whole feed; the
+    #: value exists only as a runaway ceiling for a first run on a huge corpus.
+    sweep_max_pages: int = Field(default=0, ge=0)
+    #: How many details one detail job reads. Depth is paced, not sprinted: the
+    #: call is free but it is still a request, and a detail is read once only.
+    portal_detail_batch: int = Field(default=30, ge=0)
+
     # Portal walk. These are the knobs that explain a 4-8 tender run: they are
     # caps, not bugs, and the status endpoint reports them.
     discovery_directory_url: str = (
@@ -199,6 +251,27 @@ class Settings(BaseSettings):
     def strip_origins(cls, value: str) -> str:
         return value.strip()
 
+    @field_validator("portal_base_url")
+    @classmethod
+    def portal_origin(cls, value: str) -> str:
+        """Keep the origin and drop everything a browser address bar adds.
+
+        Copying the address of the page you are looking at yields
+        ``https://etenders.gov.in/#/ActiveTenders``: the fragment is never sent
+        to a server, so it happens not to break the call, while a path such as
+        ``/eprocure`` would silently prefix every endpoint the client asks for.
+        Every portal path is its own setting, so only scheme and host are kept
+        and nothing is left to guess at.
+        """
+
+        parts = urlsplit(str(value or "").strip())
+        if parts.scheme not in {"http", "https"} or not parts.netloc:
+            raise ValueError(
+                "PORTAL_BASE_URL must be an absolute http(s) origin, "
+                "for example https://etenders.gov.in"
+            )
+        return f"{parts.scheme}://{parts.netloc}"
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
@@ -206,6 +279,21 @@ class Settings(BaseSettings):
     @property
     def discovery_enabled(self) -> bool:
         return self.features_discovery
+
+    @property
+    def captcha_autosubmit_allowed(self) -> bool:
+        """Auto-submit needs all three switches *and* a non-production build.
+
+        A wrong captcha answer destroys the image and costs a fresh challenge,
+        so the blind path is deliberately hard to reach: it has to be asked for
+        explicitly, on a machine that is not production.
+        """
+        return (
+            self.captcha_ocr_enabled
+            and self.captcha_ocr_autofill
+            and self.captcha_ocr_autosubmit
+            and self.app_env.lower() != "production"
+        )
 
 
 @lru_cache

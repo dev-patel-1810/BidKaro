@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 
 from app.core.db import SessionLocal
 from app.core.settings import get_settings
+from app.core.time import utcnow
 from app.repositories.identity import CompanyRepository
 from app.services.ai_budget import AIBudgetService
 from app.services.similarity_drain import SimilarityDrainService
@@ -124,7 +125,10 @@ def test_the_global_guard_pauses_every_company():
 def test_the_drain_pauses_without_calling_the_provider():
     company_id, _tender_id = _prepared("no")
     settings = get_settings()
-    _record(company_id, settings.similarity_budget_hourly_calls)
+    # The drain reads the clock itself (it is a background pass, not a read
+    # path), so this spend is recorded at the real "now": the fixed ``NOW``
+    # above is there for the tests that pass it to ``status(now=...)``.
+    _record(company_id, settings.similarity_budget_hourly_calls, at=utcnow())
     provider = RecordingProvider("no")
 
     metrics = SimilarityDrainService(ai=provider).drain(interval=0, max_batches=1)
