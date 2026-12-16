@@ -29,6 +29,27 @@ from app.discovery import detail
 from app.discovery.portal import PortalSession, PortalUnavailable
 
 
+def _pending_conditions(now):
+    """The one definition of "still needs a detail", shared by the queue and the count.
+
+    A tender with no work item id cannot be asked about (the portal has no handle
+    for it) and a closed tender's detail can no longer change a decision, so
+    neither is pending. Keeping the predicate in one place is what lets the
+    number shown on the page and the work the next job does agree.
+    """
+
+    from app.models.corpus import Tender, TenderDetail, TenderLocator
+
+    return (
+        Tender.deleted_at.is_(None),
+        Tender.merged_into_tender_id.is_(None),
+        TenderDetail.id.is_(None),
+        TenderLocator.portal_work_item_id.is_not(None),
+        Tender.closing_at.is_not(None),
+        Tender.closing_at >= now,
+    )
+
+
 @dataclass(slots=True)
 class DetailFetchResult:
     """What one fetch did, in the terms a run report uses."""
@@ -216,14 +237,7 @@ class DetailFetcher:
                 select(Tender.id)
                 .join(TenderLocator, TenderLocator.tender_id == Tender.id)
                 .outerjoin(TenderDetail, TenderDetail.tender_id == Tender.id)
-                .where(
-                    Tender.deleted_at.is_(None),
-                    Tender.merged_into_tender_id.is_(None),
-                    TenderDetail.id.is_(None),
-                    TenderLocator.portal_work_item_id.is_not(None),
-                    Tender.closing_at.is_not(None),
-                    Tender.closing_at >= now,
-                )
+                .where(*_pending_conditions(now))
                 .order_by(
                     case((saved, 0), else_=1),
                     case((strong, 0), (possible, 1), else_=2),
@@ -233,3 +247,77 @@ class DetailFetcher:
                 .limit(max(0, int(limit)))
             )
             return list(session.scalars(statement).all())
+
+    def asked(self, tender_ids) -> list[uuid.UUID]:
+        """The named tenders that still need a detail, and nothing else.
+
+        This is the person-initiated path: they opened one tender's Overview and
+        asked for its detail. It keeps the same two conditions the bulk pass
+        applies — a work item handle to ask with, and no detail already stored —
+        so asking twice is free and asking for a tender the portal cannot answer
+        for is a clear "already has it" rather than a refusal.
+        """
+
+        from sqlalchemy import select
+
+        from app.core.db import SessionLocal
+        from app.models.corpus import Tender, TenderDetail, TenderLocator
+
+        wanted = []
+        for value in tender_ids:
+            try:
+                wanted.append(uuid.UUID(str(value)))
+            except (TypeError, ValueError):
+                continue
+        if not wanted:
+            return []
+        with SessionLocal() as session:
+            statement = (
+                select(Tender.id)
+                .join(TenderLocator, TenderLocator.tender_id == Tender.id)
+                .outerjoin(TenderDetail, TenderDetail.tender_id == Tender.id)
+                .where(
+                    Tender.id.in_(wanted),
+                    Tender.deleted_at.is_(None),
+                    Tender.merged_into_tender_id.is_(None),
+                    TenderDetail.id.is_(None),
+                    TenderLocator.portal_work_item_id.is_not(None),
+                )
+            )
+            found = set(session.scalars(statement).all())
+        # Asked order, not result order: one tender means one request.
+        return [tender_id for tender_id in wanted if tender_id in found]
+
+    def coverage(self, session=None) -> dict[str, int]:
+        """How many open tenders have a detail, and how many still wait for one.
+
+        The same predicate the pass reads with, so the number on the page and the
+        work the next job does can never disagree. Two counts, not a list: this
+        is the health signal ("122 of 2,407"), not a queue.
+        """
+
+        from sqlalchemy import func, select
+
+        from app.core.db import SessionLocal
+        from app.models.corpus import Tender, TenderDetail, TenderLocator
+
+        now = utcnow()
+        read_statement = select(func.count()).select_from(TenderDetail)
+        waiting_statement = (
+            select(func.count())
+            .select_from(Tender)
+            .join(TenderLocator, TenderLocator.tender_id == Tender.id)
+            .outerjoin(TenderDetail, TenderDetail.tender_id == Tender.id)
+            .where(*_pending_conditions(now))
+        )
+
+        def read(active_session) -> dict[str, int]:
+            return {
+                "read": int(active_session.scalar(read_statement) or 0),
+                "pending": int(active_session.scalar(waiting_statement) or 0),
+            }
+
+        if session is not None:
+            return read(session)
+        with SessionLocal() as own:
+            return read(own)

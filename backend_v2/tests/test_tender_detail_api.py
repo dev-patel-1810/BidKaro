@@ -21,6 +21,7 @@ from app.core.settings import get_settings
 from app.discovery.detail_fetch import DetailFetcher
 from app.discovery.sweep import FeedSweeper
 from app.models.corpus import Tender
+from app.models.work import Job
 from tests.helpers import (
     FakeDetailPortal,
     FakeListingPortal,
@@ -110,3 +111,33 @@ def test_an_unknown_tender_is_a_404(client, fake_email):
     response = client.get(f"/api/tenders/{uuid.uuid4()}/detail", headers=headers)
 
     assert response.status_code == 404
+
+
+def test_asking_for_one_tenders_detail_queues_only_that_tender(client, fake_email):
+    """The Overview's "Read detail" button aims the same bounded pass.
+
+    It must not queue a corpus-wide pass: the person asked about one tender, and
+    that is the whole of what the job may read.
+    """
+
+    from app.services.job_registry import register_handler
+
+    headers = _auth(client, fake_email, email="ask@example.com")
+    tender_id = _seed()
+    register_handler("fetch_tender_details", lambda context: None)
+
+    response = client.post(f"/api/tenders/{tender_id}/detail", headers=headers)
+
+    assert response.status_code == 202
+    body = response.json()
+    assert body["queued"] is True
+    with SessionLocal() as db:
+        job = db.scalar(select(Job).where(Job.kind == "fetch_tender_details"))
+    assert job is not None
+    assert job.payload["tender_ids"] == [tender_id]
+
+
+def test_the_detail_route_needs_a_session(client):
+    tender_id = _seed()
+
+    assert client.post(f"/api/tenders/{tender_id}/detail").status_code == 401

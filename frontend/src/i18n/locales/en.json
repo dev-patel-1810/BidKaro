@@ -602,6 +602,108 @@
         "snapshotQueued": "Snapshot queued. It appears when the job finishes."
       }
     },
+    "overview": {
+      "fit": "Match",
+      "buckets": {
+        "strong": "strong",
+        "possible": "possible",
+        "hidden": "not matching"
+      },
+      "eligibility": "Eligibility",
+      "gate": {
+        "pass": "Pass",
+        "fail": "Fail",
+        "unknown": "Unknown"
+      },
+      "closed": "Closed",
+      "today": "Closes today",
+      "daysLeft": "{{count}} days left",
+      "daysLeft_one": "{{count}} day left",
+      "daysLeft_other": "{{count}} days left",
+      "corrigenda": "{{count}} corrigenda",
+      "corrigenda_one": "{{count}} corrigendum",
+      "corrigenda_other": "{{count}} corrigenda",
+      "notStated": "not stated",
+      "radarTitle": "Criteria we checked",
+      "radarEmpty": "Not enough measured criteria to plot yet.",
+      "openEligibility": "Open eligibility",
+      "whyTitle": "Why it matched",
+      "axes": {
+        "profile_fit": "Profile",
+        "requirements_verified": "Citations",
+        "evidence_coverage": "Evidence",
+        "document_readiness": "Documents"
+      },
+      "cards": {
+        "work": "What is being bought",
+        "money": "Money and deadline",
+        "submit": "What I must submit",
+        "timeline": "Timeline",
+        "identity": "Authority and identity",
+        "provenance": "Where this came from"
+      },
+      "work": {
+        "category": "Category",
+        "contractType": "Contract type",
+        "period": "Period of work",
+        "days": "{{count}} days",
+        "days_one": "{{count}} day",
+        "days_other": "{{count}} days",
+        "location": "Location",
+        "organisation": "Organisation"
+      },
+      "money": {
+        "value": "Tender value",
+        "emd": "EMD",
+        "fee": "Tender fee",
+        "closing": "Closing",
+        "validity": "Bid validity",
+        "exemption": "Exemption allowed"
+      },
+      "submit": {
+        "summary": "{{covers}} covers · {{files}} files listed",
+        "covers": "Covers",
+        "files": "Files listed",
+        "blocked": "The portal blocks automated document download for this tender. Upload the PDFs to the Documents tab.",
+        "checklist": "Checklist",
+        "checklistProgress": "{{done}} of {{total}} items done — open the checklist",
+        "noChecklist": "No checklist generated yet"
+      },
+      "timeline": {
+        "published": "Published",
+        "saleStart": "Document sale starts",
+        "saleEnd": "Document sale ends",
+        "preBid": "Pre-bid meeting",
+        "clarificationStart": "Clarification starts",
+        "clarificationEnd": "Clarification ends",
+        "submission": "Bids close",
+        "opening": "Technical opening",
+        "financial": "Financial opening"
+      },
+      "identity": {
+        "authority": "Authority",
+        "officer": "Inviting officer",
+        "reference": "Reference",
+        "tenderId": "Portal tender id",
+        "stage": "Stage",
+        "type": "Tender type",
+        "category": "Category",
+        "twoStage": "Two-stage bid",
+        "address": "Address",
+        "yes": "Yes",
+        "no": "No"
+      },
+      "provenance": {
+        "detailRead": "Detail read {{date}}",
+        "detail": "Portal detail read at",
+        "listing": "Listing first read at",
+        "neverRead": "Detail not read yet",
+        "neverReadBody": "Only the listing row is known so far.",
+        "readNow": "Read detail",
+        "reading": "Reading…",
+        "queued": "Detail read queued. This panel fills in when it finishes."
+      }
+    },
     "sampleBadge": "Synthetic sample",
     "documentsPanel": {
       "title": "Tender documents",
@@ -1125,11 +1227,18 @@
       "failed": "The sweep could not be started.",
       "last": "Last sweep",
       "never": "No sweep yet",
-      "counts": "{{pages}} list page(s) · {{rows}} row(s) · {{stored}} new · {{updated}} updated",
-      "live": "So far: {{pages}} list page(s) · {{rows}} row(s) · {{stored}} new · {{updated}} updated",
+      "counts": "{{pages}} list page(s) · {{rows}} row(s) · {{stored}} new · {{updated}} changed · {{seen}} already known",
+      "live": "So far: {{pages}} list page(s) · {{rows}} row(s) · {{stored}} new · {{updated}} changed · {{seen}} already known",
       "running": "Sweeping the portal…",
       "waiting": "Waiting for you to answer the portal's captcha picture below.",
-      "mutual": "A sweep is reading the portal right now. Run discovery and the sweep never read it at the same time."
+      "mutual": "A sweep is reading the portal right now. Run discovery and the sweep never read it at the same time.",
+      "details": {
+        "title": "Tender details",
+        "counts": "{{read}} read · {{pending}} still waiting",
+        "allRead": "Every open tender has its detail.",
+        "never": "No detail pass has run yet.",
+        "lastRun": "Last pass: {{state}} — {{stored}} read, {{failed}} failed."
+      }
     },
     "notRelevant": "Not relevant",
     "notRelevantSaved": "Thanks - work like this will rank lower.",

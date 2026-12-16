@@ -13,11 +13,13 @@ import hashlib
 import json
 import re
 import uuid
+from dataclasses import dataclass
 from datetime import date, datetime, time, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.errors import BadRequest, ServiceUnavailable
@@ -40,6 +42,9 @@ from app.services.workflow import WorkflowService
 
 CPPP_CODE = "cppp"
 SWEEP_KIND = "sweep_portal"
+#: The depth pass that fills a listing row with the portal's own detail. It is a
+#: job like any other, so the status surface can say what it last did.
+DETAIL_KIND = "fetch_tender_details"
 #: The run endpoints predate the feed and still exist for the page that polls
 #: them. A run *is* a sweep now: there is one way to read the portal, and the
 #: corpus pass is it.
@@ -132,6 +137,26 @@ def dedupe_key_for(
             if part
         )
     return hashlib.sha256(base.encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class IngestResult:
+    """What one read of one notice produced.
+
+    ``created`` is a row the corpus did not have; ``changed`` names the content
+    fields that moved on a row it did have; both empty means the same tender was
+    read again and says the same thing. Nothing here is a judgement about the
+    tender — only what the write actually did.
+    """
+
+    tender: Tender | None
+    created: bool
+    changed: tuple[str, ...]
+    reason: str | None
+
+    @property
+    def seen(self) -> bool:
+        return self.tender is not None and not self.created and not self.changed
 
 
 class DiscoveryService:
@@ -328,6 +353,7 @@ class DiscoveryService:
         return {
             "last_sweep": last,
             "last_summary": summary,
+            "details": self.detail_status(),
             "due": self.jobs.scheduler_due(),
             "caps": {
                 # The feed is a paged POST, so the caps are pages, not
@@ -337,6 +363,45 @@ class DiscoveryService:
                 "max_pages": self.settings.sweep_max_pages,
                 "interval_hours": self.settings.scrape_interval_hours,
             },
+        }
+
+    def detail_status(self) -> dict[str, Any]:
+        """How much of the corpus has its detail, and what the last pass did.
+
+        A sweep stores listing rows; the detail pass fills them in. Without this
+        the page can say "312 tenders" and never say that 2,285 of them still
+        have no detail — which is the only number that tells you whether the
+        depth pass is working at all.
+        """
+
+        from app.discovery.detail_fetch import DetailFetcher
+
+        coverage = DetailFetcher(self.settings).coverage(self.session)
+        last = self.session.scalar(
+            select(Job)
+            .where(Job.kind == DETAIL_KIND)
+            .order_by(Job.created_at.desc())
+            .limit(1)
+        )
+        run = None
+        if last is not None:
+            latest = self.runs.list_for_job(last.id)
+            run = latest[0] if latest else None
+        return {
+            "read": coverage["read"],
+            "pending": coverage["pending"],
+            "last_run": (
+                {
+                    "job_id": last.id,
+                    "state": run.status if run is not None else last.state,
+                    "metrics": (run.metrics or {}) if run is not None else {},
+                    "notes": run.notes if run is not None else last.last_error,
+                    "started_at": run.started_at if run is not None else None,
+                    "finished_at": run.finished_at if run is not None else None,
+                }
+                if last is not None
+                else None
+            ),
         }
 
     # -- corpus intelligence ----------------------------------------------
@@ -590,6 +655,29 @@ class DiscoveryService:
         today: date | None = None,
         extracted_from: str = "notice_page",
     ) -> tuple[Tender | None, bool, str | None]:
+        """Store one notice and say whether it was new, changed or a re-sighting."""
+
+        result = self.ingest_notice_detailed(
+            notice, run_id=run_id, today=today, extracted_from=extracted_from
+        )
+        return result.tender, result.created, result.reason
+
+    def ingest_notice_detailed(
+        self,
+        notice: dict[str, Any],
+        *,
+        run_id: uuid.UUID | None = None,
+        today: date | None = None,
+        extracted_from: str = "notice_page",
+    ) -> IngestResult:
+        """The full answer of one read: the row, whether it is new, what moved.
+
+        ``changed`` is empty for a row the corpus already holds with the same
+        content, which is the common case on a nightly re-read. The sweep counts
+        that as *seen*, not as an update, so "updated 70" can never mean "read
+        the same page twice".
+        """
+
         portal = self._portal()
         values, reason = self._values_for_notice(
             notice, portal, extracted_from=extracted_from
@@ -605,7 +693,7 @@ class DiscoveryService:
             )
             self._observe(notice, outcome="rejected", run_id=run_id, reason=reason)
             self.session.commit()
-            return None, False, reason
+            return IngestResult(None, False, (), reason)
 
         dedupe_key = str(
             dedupe_key_for(
@@ -618,7 +706,9 @@ class DiscoveryService:
             )
         )
         try:
-            tender, created = self.tenders.upsert(values, dedupe_key=dedupe_key)
+            tender, created, changed = self.tenders.upsert(
+                values, dedupe_key=dedupe_key
+            )
             locator_values = {
                 "portal_id": portal.id,
                 "portal_tender_id": values.get("portal_tender_id"),
@@ -641,31 +731,34 @@ class DiscoveryService:
             if work_item_id:
                 locator_values["portal_work_item_id"] = work_item_id
             self.tenders.upsert_locator(tender.id, locator_values)
-            # A new read may be a corrigendum. It is only ever a proposal;
-            # a human confirms or rejects it later.
-            WorkflowService(self.session).propose_lineage(
-                tender.id,
-                company_id=None,
-                actor_user_id=None,
-                commit=False,
-            )
-            WorkflowService(self.session).capture_snapshot(
-                tender.id,
-                company_id=None,
-                actor_user_id=None,
-                commit=False,
-            )
+            if created or changed:
+                # A corrigendum is only ever a proposal; a human confirms or
+                # rejects it later. A re-sighting with nothing new is not a
+                # second version, so it does not spend a snapshot on itself.
+                WorkflowService(self.session).propose_lineage(
+                    tender.id,
+                    company_id=None,
+                    actor_user_id=None,
+                    commit=False,
+                )
+                WorkflowService(self.session).capture_snapshot(
+                    tender.id,
+                    company_id=None,
+                    actor_user_id=None,
+                    commit=False,
+                )
+            outcome = "stored" if created else ("updated" if changed else "seen")
             self.record_candidate(
                 run_id=run_id,
                 url=str(notice.get("notice_url") or dedupe_key),
                 kind="tender_candidate",
-                outcome="stored",
+                outcome=outcome,
                 reason=None,
                 listing_url=notice.get("listing_url"),
             )
             self._observe(
                 notice,
-                outcome="stored" if created else "updated",
+                outcome=outcome,
                 tender_id=tender.id,
                 run_id=run_id,
             )
@@ -673,7 +766,7 @@ class DiscoveryService:
         except Exception:
             self.session.rollback()
             raise
-        return tender, created, None
+        return IngestResult(tender, created, changed, None)
 
     def save_detail(
         self,
@@ -703,7 +796,20 @@ class DiscoveryService:
                 "never fetched again."
             ]
 
-        notes = self._write_detail(tender, read)
+        try:
+            # A savepoint, because two passes can read the same tender at the
+            # same moment: a sweep's batch and a person's "Read detail" button
+            # overlap exactly on the tender somebody just opened. The unique
+            # constraint on ``tender_details.tender_id`` decides between them;
+            # the loser rolls back to here and reports the same "already" the
+            # database now says, instead of failing a job over a race.
+            with self.session.begin_nested():
+                notes = self._write_detail(tender, read)
+        except IntegrityError:
+            return False, [
+                "Another read of this tender's detail landed first; it is read "
+                "once and never fetched again."
+            ]
         if commit:
             self.session.commit()
         return True, notes

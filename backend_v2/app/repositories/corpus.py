@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from sqlalchemy import and_, delete, func, or_, select, text
@@ -175,6 +176,56 @@ def _is_date_placeholder(value: datetime) -> bool:
     return (value.hour, value.minute, value.second) == (12, 0, 0)
 
 
+#: The fields whose movement is a *content* change. Everything else a read can
+#: carry — ``source_url``, ``retrieved_at``, ``raw``, ``extracted_from``,
+#: ``unverified`` and the derived ``content_hash`` — moves on every sighting and
+#: is provenance, not news. A nightly re-read of a row that says the same thing
+#: must not read as an update, or "updated" simply means "seen again".
+CONTENT_FIELDS = frozenset(
+    {
+        "portal_tender_id",
+        "reference",
+        "reference_normalised",
+        "authority",
+        "organisation_chain",
+        "work_title",
+        "work_type",
+        "location",
+        "region",
+        "closing_at",
+        "published_at",
+        "value_amount",
+        "currency",
+    }
+)
+
+
+def _value_equal(current: Any, new: Any) -> bool:
+    """Whether two stored/read values say the same thing.
+
+    Dates are compared as instants (a row read as ``12:00+00:00`` and one read
+    as ``17:30+05:30`` is the same moment), numbers numerically (a ``Decimal``
+    column against a ``Decimal`` from the parser), everything else by value.
+    """
+
+    if current is None or new is None:
+        return current is None and new is None
+    if isinstance(current, datetime) or isinstance(new, datetime):
+        if not isinstance(current, datetime) or not isinstance(new, datetime):
+            return False
+        if (current.tzinfo is None) != (new.tzinfo is None):
+            return False
+        if current.tzinfo is None:
+            return current == new
+        return current.astimezone(timezone.utc) == new.astimezone(timezone.utc)
+    if isinstance(current, (int, float, Decimal)) and not isinstance(current, bool):
+        try:
+            return Decimal(str(current)) == Decimal(str(new))
+        except (InvalidOperation, ValueError):
+            return str(current) == str(new)
+    return current == new
+
+
 def _same_local_day(left: datetime, right: datetime) -> bool:
     """Same calendar day in IST, where the portal's dates are written.
 
@@ -224,13 +275,21 @@ class TenderRepository:
 
     def upsert(
         self, values: dict[str, Any], *, dedupe_key: str
-    ) -> tuple[Tender, bool]:
+    ) -> tuple[Tender, bool, tuple[str, ...]]:
         """Insert or carry a read forward, never emptying an earlier field.
 
         Identity is the portal's own tender id when both the portal and the id
         are known; otherwise it is the deterministic dedupe key. A second read
         fills gaps and replaces a stated value, but a missing value in the new
         read never overwrites a value the first read had.
+
+        Returns ``(tender, created, changed)``. ``changed`` names the content
+        fields this read actually moved: a re-sighting that says exactly what
+        the row already says returns an empty tuple and leaves ``updated_at``
+        alone, because a sweep that re-reads the same page has updated nothing.
+        Provenance (the source address, the read time, the raw payload, the
+        provenance rank) is written on every sighting and is never counted as a
+        change.
         """
 
         existing = None
@@ -244,8 +303,9 @@ class TenderRepository:
         if existing is None:
             payload = dict(values)
             payload["dedupe_key"] = dedupe_key
-            return self.create(payload), True
+            return self.create(payload), True, ()
 
+        changed: list[str] = []
         for field, new_value in values.items():
             if field in {"id", "dedupe_key", "created_at"}:
                 continue
@@ -276,10 +336,16 @@ class TenderRepository:
                     # the time: replacing it with noon would tell the reader
                     # they have hours they do not have.
                     continue
+            current = getattr(existing, field, None)
+            if _value_equal(current, new_value):
+                continue
             setattr(existing, field, new_value)
-        existing.updated_at = utcnow()
+            if field in CONTENT_FIELDS:
+                changed.append(field)
+        if changed:
+            existing.updated_at = utcnow()
         self.session.flush()
-        return existing, False
+        return existing, False, tuple(changed)
 
     def list(
         self,

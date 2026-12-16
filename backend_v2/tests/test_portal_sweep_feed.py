@@ -71,22 +71,39 @@ def test_a_pass_stores_every_row_and_clears_its_checkpoint():
         assert AppStateRepository(check).get(CHECKPOINT_KEY) is None
 
 
-def test_a_second_pass_updates_without_rewriting_or_snapshotting():
+def test_a_second_pass_sees_but_does_not_update_or_snapshot():
+    """A re-read that says the same thing is a sighting, not a change.
+
+    The rows are the portal's own and they have not moved, so the only honest
+    count is ``seen``: storing them again as "updated" would make any tender
+    look freshly changed every night and would spend a snapshot on nothing.
+    """
+
     rows = [feed_row(f"2026_NHAI_{index}_1", title=f"Road work {index}") for index in range(3)]
     portal = _portal(rows)
     with portal.session() as first:
         assert _sweeper().sweep(portal=first).stored == 3
     snapshots = _count(TenderSnapshot)
+    with SessionLocal() as before:
+        updated_at = {
+            tender.id: tender.updated_at for tender in before.scalars(select(Tender)).all()
+        }
 
     with portal.session() as second:
         result = _sweeper().sweep(portal=second)
 
     assert result.stored == 0
-    assert result.updated == 3
+    assert result.updated == 0
+    assert result.seen == 3
     # Same rows, same values: no snapshot row, and a fresh sighting for each.
     assert _count(TenderSnapshot) == snapshots
     assert _count(Tender) == 3
     assert _count(TenderObservation) == 6
+    # The write left the rows alone, including when they were last touched: an
+    # unchanged read is not a modification of the record.
+    with SessionLocal() as after:
+        for tender in after.scalars(select(Tender)).all():
+            assert tender.updated_at == updated_at[tender.id]
 
 
 def test_a_changed_value_is_recorded_as_a_change_not_a_blind_overwrite():

@@ -81,6 +81,9 @@ class FeedSweepResult:
     rows_seen: int = 0
     stored: int = 0
     updated: int = 0
+    #: Rows the corpus already held with the same content. A re-read of an
+    #: unchanged page lands here, not in ``updated``.
+    seen: int = 0
     rejected: int = 0
     rejections: list[str] = field(default_factory=list)
     duplicates: int = 0
@@ -109,6 +112,7 @@ class FeedSweepResult:
             "rows_seen": self.rows_seen,
             "stored": self.stored,
             "updated": self.updated,
+            "seen": self.seen,
             "rejected": self.rejected,
             "duplicates": self.duplicates,
             "reread_pages": self.reread_pages,
@@ -289,19 +293,21 @@ class FeedSweeper:
         with SessionLocal() as session:
             service = DiscoveryService(session, self.settings)
             for notice in page.notices:
-                tender, created, reason = service.ingest_notice(
+                read = service.ingest_notice_detailed(
                     notice,
                     run_id=self.run_id,
                     extracted_from="listing_table",
                 )
-                if tender is None:
+                if read.tender is None:
                     result.rejected += 1
-                    if reason and reason not in result.rejections:
-                        result.rejections.append(reason)
-                elif created:
+                    if read.reason and read.reason not in result.rejections:
+                        result.rejections.append(read.reason)
+                elif read.created:
                     result.stored += 1
-                else:
+                elif read.changed:
                     result.updated += 1
+                else:
+                    result.seen += 1
             session.commit()
 
         result.pages += 1

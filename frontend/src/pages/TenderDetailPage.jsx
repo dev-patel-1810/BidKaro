@@ -1,4 +1,4 @@
-﻿import { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import {
@@ -16,12 +16,13 @@ import { api } from "../lib/api";
 import { currentLocale } from "../i18n";
 import { useToast } from "../contexts/ToastContext";
 import { Button } from "../components/ui/Button";
-import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/Card";
+import { Card, CardContent } from "../components/ui/Card";
 import { EmptyState } from "../components/ui/EmptyState";
 import { Badge, StatusBadge } from "../components/ui/Badge";
 import { Skeleton } from "../components/ui/Spinner";
 import { SimilarityEvidence } from "../components/tender/SimilarityEvidence";
 import { TenderDocumentsPanel } from "../components/tender/TenderDocumentsPanel";
+import { TenderOverviewPanel } from "../components/tender/TenderOverviewPanel";
 import { TenderRequirementsPanel } from "../components/tender/TenderRequirementsPanel";
 import { TenderChangesPanel } from "../components/tender/TenderChangesPanel";
 import {
@@ -30,13 +31,12 @@ import {
   TenderScorePanel,
   TenderTasksPanel,
 } from "../components/tender/TenderAssessmentPanels";
-import { formatDate, formatDateTime } from "../lib/utils";
+import { formatDate } from "../lib/utils";
 import {
   matchedTerms,
   tenderDeadline,
   tenderReference,
   tenderStatus,
-  tenderSummary,
   tenderTitle,
 } from "../lib/tender";
 
@@ -280,77 +280,7 @@ export function TenderDetailPage() {
       </div>
 
       {activeTab === "overview" ? (
-        <div className="grid gap-5 lg:grid-cols-[1.4fr_1fr]">
-          <Card>
-            <CardHeader>
-              <CardTitle>{t("tenders.detail.keyInfo")}</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4 pt-3">
-              <div>
-                <p className="text-[10px] font-bold uppercase tracking-wide text-navy-400">
-                  {t("tenders.detail.summaryLabel")}
-                </p>
-                <p className="mt-1 text-sm leading-6 text-navy-700 dark:text-navy-200">
-                  {tenderSummary(tender) || t("tenders.noSummary")}
-                </p>
-              </div>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div className="rounded-xl bg-navy-50 p-3 dark:bg-navy-800">
-                  <p className="text-[10px] font-bold uppercase tracking-wide text-navy-400">
-                    {t("tenders.detail.documentsLabel")}
-                  </p>
-                  <p className="mt-1 text-lg font-semibold text-navy-900 dark:text-white">
-                    {tender.document_count ?? 0}
-                  </p>
-                </div>
-                <div className="rounded-xl bg-navy-50 p-3 dark:bg-navy-800">
-                  <p className="text-[10px] font-bold uppercase tracking-wide text-navy-400">
-                    {t("tenders.savedLabel")}
-                  </p>
-                  <p className="mt-1 text-sm font-medium text-navy-900 dark:text-white">
-                    {tender.retrieved_at
-                      ? formatDateTime(tender.retrieved_at, currentLocale())
-                      : formatDateTime(tender.created_at, currentLocale())}
-                  </p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle>{t("tenders.detail.sourceTitle")}</CardTitle>
-            </CardHeader>
-            <CardContent className="pt-3">
-              <div className="rounded-xl border border-dashed border-navy-200 p-4 dark:border-navy-700">
-                <ShieldCheck className="h-5 w-5 text-teal-700" />
-                <p className="mt-2 text-sm leading-6 muted">
-                  {tender.source_url
-                    ? t("tenders.detail.sourceBody")
-                    : t("tenders.detail.sourceNotRecorded")}
-                </p>
-                {tender.source_url ? (
-                  <a
-                    href={tender.source_url}
-                    target="_blank"
-                    rel="noreferrer noopener"
-                    className="mt-2 inline-flex items-center gap-1 break-all text-xs font-semibold text-teal-700 hover:underline dark:text-teal-300"
-                  >
-                    {t("tenders.detail.sourceLink")}
-                    <ExternalLink className="h-3 w-3 shrink-0" />
-                  </a>
-                ) : null}
-                {tender.retrieved_at ? (
-                  <p className="mt-3 text-xs font-medium text-navy-700 dark:text-navy-200">
-                    {t("tenders.requirements.retrieved", {
-                      date: formatDateTime(tender.retrieved_at, currentLocale()),
-                    })}
-                  </p>
-                ) : null}
-              </div>
-            </CardContent>
-          </Card>
-        </div>
+        <TenderOverviewPanel tender={tender} tenderId={tenderId} onOpenTab={openTab} />
       ) : activeTab === "documents" ? (
         <TenderDocumentsPanel
           tenderId={tenderId}

@@ -17,7 +17,7 @@ from __future__ import annotations
 import uuid
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from app.core.db import SessionLocal
 from app.core.settings import get_settings
@@ -205,17 +205,88 @@ def test_a_finished_pass_queues_the_detail_pass(monkeypatch):
     assert "fetch_tender_details" in kinds
 
 
-def test_a_partial_pass_does_not_queue_the_detail_pass(monkeypatch):
+def test_a_partial_pass_still_queues_the_detail_pass(monkeypatch):
+    """A pass cut short still stored rows, and those rows deserve their detail.
+
+    A person who stops a sweep after 300 tenders has 300 half-read records, and
+    a pass the meter ended is no different. The detail pass is queued for *any*
+    stop that stored or changed something, so this is ``partial``, not ``done``.
+    """
+
     portal = _use(monkeypatch, _feed(140))
     portal.listing.limit_offsets = {70}
     clear_handlers()
     register_handler("fetch_tender_details", lambda context: None)
 
+    result = handle_sweep_portal(Context())
+
+    assert result.state != "done"
+    with SessionLocal() as db:
+        kinds = set(db.scalars(select(Job.kind)).all())
+    assert "fetch_tender_details" in kinds
+
+
+def test_a_pass_that_changed_nothing_queues_no_detail_pass(monkeypatch):
+    """A re-read of a page the corpus already holds is not a reason to work.
+
+    Every open tender already has its row and its published content, so a night
+    where the portal says exactly what it said yesterday must not spend a detail
+    pass, a classification pass or a snapshot on itself.
+    """
+
+    existing = _feed(2)
+    _use(monkeypatch, existing)
     handle_sweep_portal(Context())
 
     with SessionLocal() as db:
+        db.execute(text("DELETE FROM jobs"))
+        db.execute(text("DELETE FROM runs"))
+        db.commit()
+
+    portal = _use(monkeypatch, _feed(2))
+    clear_handlers()
+    register_handler("fetch_tender_details", lambda context: None)
+
+    result = handle_sweep_portal(Context())
+
+    assert result.metrics["stored"] == 0
+    assert result.metrics["updated"] == 0
+    assert result.metrics["seen"] == 2
+    with SessionLocal() as db:
         kinds = set(db.scalars(select(Job.kind)).all())
     assert "fetch_tender_details" not in kinds
+
+
+def test_a_changed_pass_queues_the_detail_pass_and_a_second_does_not_stack_one(monkeypatch):
+    """One depth pass at a time: two changed sweeps are still one queue entry.
+
+    A sweep that stored a row queues the pass, and so does the next night's if a
+    field moved. Without the guard those would stack, and two passes would ask
+    the portal about the same tenders at once.
+    """
+
+    _use(monkeypatch, _feed(1))
+    handle_sweep_portal(Context())
+
+    # The next night's row states a different value, so this pass is a change.
+    changed = FakePortal(
+        [feed_row("2026_NHAI_0_1", work_item_id="item-0", title="Road work 0", value="9,99,999.00")],
+        tender_ids={"item-0": "2026_NHAI_0_1"},
+    )
+    _use(monkeypatch, changed)
+    clear_handlers()
+    register_handler("fetch_tender_details", lambda context: None)
+
+    result = handle_sweep_portal(Context())
+
+    assert result.metrics["updated"] == 1
+    with SessionLocal() as db:
+        queued = list(
+            db.scalars(
+                select(Job).where(Job.kind == "fetch_tender_details")
+            ).all()
+        )
+    assert len(queued) == 1
 
 
 # -- the meter, answered by a person --------------------------------------- #
