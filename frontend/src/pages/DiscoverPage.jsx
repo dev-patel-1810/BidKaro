@@ -42,6 +42,7 @@ import {
   sourceKindTone,
   sweepIsActive,
   sweepSummary,
+  detailCoverage,
   TENDER_SORT_OPTIONS,
   tenderSourceLabel,
   tenderSourceLink,
@@ -335,6 +336,7 @@ const RUN_TONE = {
 function SweepPanel({ sweep, lastSweep, onStart, onCancel, starting, cancelling }) {
   const { t } = useTranslation();
   const summary = sweepSummary(sweep?.last_summary);
+  const details = detailCoverage(sweep?.details);
   const active = sweepIsActive(lastSweep);
   const state = lastSweep?.state;
   // The pass is plain HTTP with no window to watch, so its live counters are
@@ -387,6 +389,7 @@ function SweepPanel({ sweep, lastSweep, onStart, onCancel, starting, cancelling 
                   rows: live.rows ?? 0,
                   stored: live.stored ?? 0,
                   updated: live.updated ?? 0,
+                  seen: live.seen ?? 0,
                 })}
               </p>
             ) : null}
@@ -405,9 +408,46 @@ function SweepPanel({ sweep, lastSweep, onStart, onCancel, starting, cancelling 
                 rows: summary.rows ?? 0,
                 stored: summary.stored ?? 0,
                 updated: summary.updated ?? 0,
+                seen: summary.seen ?? 0,
               })}
             </p>
             {summary.notes ? <p className="mt-1 text-xs muted">{summary.notes}</p> : null}
+          </div>
+        ) : null}
+        {/* Depth, next to breadth: a sweep that stored 300 rows and never read
+            their detail has done half the work, and this is the only place the
+            page says which half. */}
+        {details ? (
+          <div className="rounded-xl border border-navy-100 px-3.5 py-3 dark:border-navy-800">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-navy-400">
+              {t("discover.sweep.details.title")}
+            </p>
+            {details.read || details.pending ? (
+              <p className="mt-1 text-sm text-navy-900 dark:text-navy-50">
+                {details.pending
+                  ? t("discover.sweep.details.counts", {
+                      read: details.read,
+                      pending: details.pending,
+                    })
+                  : t("discover.sweep.details.allRead")}
+              </p>
+            ) : (
+              <p className="mt-1 text-sm muted">{t("discover.sweep.details.never")}</p>
+            )}
+            {details.state ? (
+              <p className="mt-1 text-xs muted">
+                {t("discover.sweep.details.lastRun", {
+                  state: details.state,
+                  stored: details.stored ?? 0,
+                  failed: details.failed ?? 0,
+                })}
+              </p>
+            ) : null}
+            {details.failed ? (
+              <p className="mt-1 text-xs leading-5 text-amber-700 dark:text-amber-300">
+                {details.notes}
+              </p>
+            ) : null}
           </div>
         ) : null}
         {lastSweep?.last_error ? (

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import time
 import uuid
 from pathlib import Path
@@ -33,6 +34,7 @@ from app.repositories.corpus import (
     TenderAuxRepository,
     TenderRepository,
 )
+from app.repositories.work import JobRepository
 from app.services.job_events import (
     register_bidding_fetch,
     register_job_closed,
@@ -49,6 +51,8 @@ RESTARTED_NOTE = (
     "restarted or the window was closed), so this attempt started again from "
     "the beginning."
 )
+
+logger = logging.getLogger(__name__)
 
 
 def handle_sweep_portal(context) -> JobResult:
@@ -114,9 +118,14 @@ def handle_sweep_portal(context) -> JobResult:
         portal_mail.release(context.job_id)
 
     result = _feed_result(outcome)
-    if outcome.stopped == "done":
+    if outcome.stored or outcome.updated:
         # The corpus changed, so its labels and verdicts are stale, and the
-        # tenders it now holds are worth a detail while they can still be bid on.
+        # tenders it now holds are worth a detail while they can still be bid
+        # on. This is queued for *any* stop that stored something, not only a
+        # finished pass: a person who cancels after 300 rows still wants the
+        # full record of those 300, and a pass cut short by the meter or a
+        # refusal is no different. A re-sighting that changed nothing queues
+        # nothing, because the detail pass has nothing new to read either.
         _enqueue_classification(trigger="sweep")
         _enqueue_details(trigger="sweep")
     return result
@@ -169,6 +178,7 @@ def _feed_result(outcome: FeedSweepResult) -> JobResult:
         "rows_seen": outcome.rows_seen,
         "stored": outcome.stored,
         "updated": outcome.updated,
+        "seen": outcome.seen,
         "rejected": outcome.rejected,
         "duplicates": outcome.duplicates,
         "reread_pages": outcome.reread_pages,
@@ -218,7 +228,8 @@ def _feed_result(outcome: FeedSweepResult) -> JobResult:
         notes.append("The listing answered no rows.")
     notes.append(
         f"Read {outcome.pages} page(s) ({outcome.rows_seen} rows); stored "
-        f"{outcome.stored} new and updated {outcome.updated}."
+        f"{outcome.stored} new, changed {outcome.updated} and saw "
+        f"{outcome.seen} already known."
     )
     return JobResult(state=state, metrics=metrics, notes=" ".join(notes) or None)
 
@@ -234,6 +245,11 @@ def handle_fetch_details(context) -> JobResult:
     The pass is bounded (``PORTAL_DETAIL_BATCH``) because depth is paced, not
     sprinted: a detail read costs nothing but it is still a request, and a
     tender whose deadline has passed can no longer change a decision.
+
+    Two payloads exist because there are two callers. A sweep queues the pass
+    with no ``tender_ids``, which means "the oldest open work in priority
+    order". A person opening one tender's Overview queues ``tender_ids``, which
+    means exactly those rows and nothing else — the same pass, aimed.
     """
 
     settings = get_settings()
@@ -243,13 +259,27 @@ def handle_fetch_details(context) -> JobResult:
     payload = context.payload or {}
     limit = int(payload.get("limit") or settings.portal_detail_batch or 0)
     fetcher = DetailFetcher(settings, run_id=context.run_id)
-    pending = fetcher.pending(limit=limit) if limit > 0 else []
+    requested = payload.get("tender_ids") or []
+    if requested:
+        pending = fetcher.asked(list(requested))
+    else:
+        pending = fetcher.pending(limit=limit) if limit > 0 else []
     if not pending:
         return JobResult(
             state="done",
             metrics={"pending": 0, "stored": 0, "already": 0, "failed": 0},
             notes="Every open tender already has its detail.",
         )
+
+    # One line at the start and one at the end. A detail pass is otherwise
+    # silent — nothing per tender, no window — so without these two lines a
+    # working pass and a hung one look the same in the terminal.
+    logger.info(
+        "Job %s: reading the detail for %d tender(s) (batch limit %d)",
+        context.job_id,
+        len(pending),
+        limit,
+    )
 
     stored = already = failed = 0
     files = covers = 0
@@ -272,6 +302,17 @@ def handle_fetch_details(context) -> JobResult:
                 failures[outcome.status] = failures.get(outcome.status, 0) + 1
                 if outcome.note and len(notes) < 5:
                     notes.append(outcome.note)
+
+    logger.info(
+        "Job %s: detail pass finished — stored %d, already %d, failed %d "
+        "(files listed %d, covers %d)",
+        context.job_id,
+        stored,
+        already,
+        failed,
+        files,
+        covers,
+    )
 
     notes.insert(
         0,
@@ -768,11 +809,12 @@ def _enqueue_classification(*, trigger: str) -> None:
 
 
 def _enqueue_details(*, trigger: str) -> None:
-    """Queue the detail pass after a sweep that finished.
+    """Queue the detail pass after a sweep that stored or changed something.
 
-    The detail is read once per tender, so it is queued only for a pass that
-    reached the end: a pass stopped by the meter has not seen the whole list,
-    and its readers can wait for the next night rather than be read twice.
+    The queue rule is the caller's: any pass that wrote a row queues the depth
+    pass, whatever stopped it, because a person who cancels after 300 tenders
+    still wants those 300 read in full. A pass that merely re-saw rows it
+    already held queues nothing, since there is nothing new to read.
     """
 
     from app.services.job_registry import get_handlers
@@ -781,6 +823,11 @@ def _enqueue_details(*, trigger: str) -> None:
         return
     try:
         with SessionLocal() as session:
+            # One depth pass at a time. A sweep that changed something queues
+            # the next one; without this, two sweeps in a row stack two passes
+            # that would each ask the portal about the same tenders.
+            if JobRepository(session).has_active("fetch_tender_details"):
+                return
             JobService(session).enqueue(
                 kind="fetch_tender_details",
                 company_id=None,

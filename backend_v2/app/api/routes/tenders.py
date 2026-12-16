@@ -280,6 +280,63 @@ def get_tender_detail(
     return TenderService(session).detail(tender_id)
 
 
+@router.post(
+    "/{tender_id}/detail",
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def read_tender_detail(
+    tender_id: uuid.UUID,
+    context: AuthContext = Depends(get_auth_context),
+    session: Session = Depends(get_db),
+) -> dict:
+    """Ask for this one tender's detail, and answer at once.
+
+    The Overview page shows the portal's own detail for a tender. When the
+    corpus has not read it yet, that page has a button instead of an empty
+    panel, and this is what it calls. The read happens on the same bounded pass
+    a sweep queues; naming the tender only aims it, so a closed or already-read
+    tender costs nothing.
+    """
+
+    from app.api.routes.jobs import _job_out
+    from app.core.errors import ServiceUnavailable
+    from app.core.settings import get_settings
+    from app.repositories.corpus import TenderRepository
+    from app.services.job_registry import get_handlers
+    from app.services.jobs import JobService
+
+    settings = get_settings()
+    if not settings.discovery_enabled:
+        raise ServiceUnavailable("Tender discovery is not enabled in this deployment.")
+
+    service = TenderService(session)
+    tender = service.get(tender_id)
+    if "fetch_tender_details" not in get_handlers():
+        raise ServiceUnavailable("The detail reader is not running in this deployment.")
+    if TenderRepository(session).locator(tender.id) is None:
+        return {
+            "job": None,
+            "queued": False,
+            "reason": (
+                "This tender has no portal handle, so its detail cannot be "
+                "asked for. A manually created tender has no detail page."
+            ),
+        }
+
+    jobs = JobService(session, settings)
+    job, created = jobs.enqueue(
+        kind="fetch_tender_details",
+        company_id=context.company.id,
+        priority=40,
+        payload={"trigger": "tender", "tender_ids": [str(tender.id)], "limit": 1},
+    )
+    return {
+        "job": _job_out(job, jobs.latest_challenge(job.id)),
+        "queued": created,
+        "reason": None,
+    }
+
+
 @router.get("/{tender_id}/similarity")
 def get_tender_similarity(
     tender_id: uuid.UUID,

@@ -581,6 +581,108 @@
         "snapshotMeta_plural": "{{count}} आवश्यकताएँ · {{hash}}"
       }
     },
+    "overview": {
+      "fit": "मेल",
+      "buckets": {
+        "strong": "मज़बूत",
+        "possible": "संभावित",
+        "hidden": "मेल नहीं"
+      },
+      "eligibility": "पात्रता",
+      "gate": {
+        "pass": "पास",
+        "fail": "फेल",
+        "unknown": "अज्ञात"
+      },
+      "closed": "बंद",
+      "today": "आज बंद होगा",
+      "daysLeft": "{{count}} दिन बाकी",
+      "daysLeft_one": "{{count}} दिन बाकी",
+      "daysLeft_other": "{{count}} दिन बाकी",
+      "corrigenda": "{{count}} शुद्धिपत्र",
+      "corrigenda_one": "{{count}} शुद्धिपत्र",
+      "corrigenda_other": "{{count}} शुद्धिपत्र",
+      "notStated": "स्रोत में नहीं दिया",
+      "radarTitle": "जो मानदंड हमने जाँचे",
+      "radarEmpty": "दिखाने लायक पर्याप्त मानदंड अभी नहीं हैं।",
+      "openEligibility": "पात्रता खोलें",
+      "whyTitle": "यह क्यों मेल खाया",
+      "axes": {
+        "profile_fit": "प्रोफ़ाइल",
+        "requirements_verified": "उद्धरण",
+        "evidence_coverage": "साक्ष्य",
+        "document_readiness": "दस्तावेज़"
+      },
+      "cards": {
+        "work": "क्या खरीदा जा रहा है",
+        "money": "राशि और अंतिम तिथि",
+        "submit": "मुझे क्या जमा करना है",
+        "timeline": "समयरेखा",
+        "identity": "प्राधिकरण और पहचान",
+        "provenance": "यह कहाँ से आया"
+      },
+      "work": {
+        "category": "श्रेणी",
+        "contractType": "अनुबंध प्रकार",
+        "period": "कार्य की अवधि",
+        "days": "{{count}} दिन",
+        "days_one": "{{count}} दिन",
+        "days_other": "{{count}} दिन",
+        "location": "स्थान",
+        "organisation": "संगठन"
+      },
+      "money": {
+        "value": "टेंडर मूल्य",
+        "emd": "ईएमडी",
+        "fee": "टेंडर शुल्क",
+        "closing": "बंद होने की तिथि",
+        "validity": "बिड की वैधता",
+        "exemption": "छूट की अनुमति है"
+      },
+      "submit": {
+        "summary": "{{covers}} कवर · {{files}} फ़ाइलें सूचीबद्ध",
+        "covers": "कवर",
+        "files": "सूचीबद्ध फ़ाइलें",
+        "blocked": "यह पोर्टल स्वचालित दस्तावेज़ डाउनलोड रोकता है। पीडीएफ़ को दस्तावेज़ टैब में अपलोड करें।",
+        "checklist": "चेकलिस्ट",
+        "checklistProgress": "{{total}} में से {{done}} पूरे — चेकलिस्ट खोलें",
+        "noChecklist": "अभी कोई चेकलिस्ट नहीं बनी"
+      },
+      "timeline": {
+        "published": "प्रकाशित",
+        "saleStart": "दस्तावेज़ बिक्री शुरू",
+        "saleEnd": "दस्तावेज़ बिक्री समाप्त",
+        "preBid": "प्री-बिड बैठक",
+        "clarificationStart": "स्पष्टीकरण शुरू",
+        "clarificationEnd": "स्पष्टीकरण समाप्त",
+        "submission": "बिड बंद",
+        "opening": "तकनीकी खोलना",
+        "financial": "वित्तीय खोलना"
+      },
+      "identity": {
+        "authority": "प्राधिकरण",
+        "officer": "आमंत्रण अधिकारी",
+        "reference": "संदर्भ",
+        "tenderId": "पोर्टल टेंडर आईडी",
+        "stage": "चरण",
+        "type": "टेंडर प्रकार",
+        "category": "श्रेणी",
+        "twoStage": "दो-चरणीय बिड",
+        "address": "पता",
+        "yes": "हाँ",
+        "no": "नहीं"
+      },
+      "provenance": {
+        "detailRead": "विवरण {{date}} को पढ़ा गया",
+        "detail": "पोर्टल विवरण पढ़ा गया",
+        "listing": "सूची पहली बार पढ़ी गई",
+        "neverRead": "विवरण अभी नहीं पढ़ा गया",
+        "neverReadBody": "अभी केवल सूची की पंक्ति ज्ञात है।",
+        "readNow": "विवरण पढ़ें",
+        "reading": "पढ़ा जा रहा है…",
+        "queued": "विवरण पढ़ना कतार में है। पूरा होने पर यह पैनल भर जाएगा।"
+      }
+    },
     "sampleBadge": "सिंथेटिक नमूना",
     "documentsPanel": {
       "title": "टेंडर दस्तावेज़",
@@ -990,10 +1092,17 @@
       "failed": "स्कैन शुरू नहीं हो सका।",
       "last": "पिछला स्कैन",
       "never": "अभी तक कोई स्कैन नहीं",
-      "counts": "{{pages}} सूची पृष्ठ · {{rows}} पंक्तियाँ · {{stored}} नए · {{updated}} अद्यतन",
-      "live": "अब तक: {{pages}} सूची पृष्ठ · {{rows}} पंक्तियाँ · {{stored}} नए · {{updated}} अद्यतन",
+      "counts": "{{pages}} सूची पृष्ठ · {{rows}} पंक्तियाँ · {{stored}} नए · {{updated}} बदले · {{seen}} पहले से ज्ञात",
+      "live": "अब तक: {{pages}} सूची पृष्ठ · {{rows}} पंक्तियाँ · {{stored}} नए · {{updated}} बदले · {{seen}} पहले से ज्ञात",
       "running": "पोर्टल स्कैन हो रहा है…",
-      "waiting": "नीचे दी गई पोर्टल की कैप्चा तस्वीर का उत्तर देने के लिए प्रतीक्षा हो रही है।"
+      "waiting": "नीचे दी गई पोर्टल की कैप्चा तस्वीर का उत्तर देने के लिए प्रतीक्षा हो रही है।",
+      "details": {
+        "title": "टेंडर विवरण",
+        "counts": "{{read}} पढ़े गए · {{pending}} अभी प्रतीक्षारत",
+        "allRead": "हर खुले टेंडर का विवरण पढ़ा जा चुका है।",
+        "never": "अभी तक कोई विवरण पास नहीं चला।",
+        "lastRun": "पिछला पास: {{state}} — {{stored}} पढ़े, {{failed}} विफल।"
+      }
     },
     "notRelevant": "प्रासंगिक नहीं",
     "notRelevantSaved": "धन्यवाद - ऐसे काम नीचे दिखेंगे।",

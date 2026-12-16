@@ -9,6 +9,7 @@ import {
   bucketLabelKey,
   bucketTone,
   DEFAULT_TENDER_SORT,
+  detailCoverage,
   isEprocurementSource,
   matchTypeLabelKey,
   matchTypeTone,
@@ -157,6 +158,50 @@ describe("sweep helpers", () => {
     for (const locale of [en, hi]) {
       expect(typeof locale.discover.sweep.live).toBe("string");
     }
+  });
+
+  it("keeps a re-sighting away from the update count", () => {
+    // 350 rows read and 349 of them already held: the honest line is "1
+    // changed", and a pass that only re-saw rows says 0 changed even though it
+    // read a full page.
+    const summary = sweepSummary({
+      state: "partial",
+      metrics: { pages: 5, rows_seen: 350, stored: 0, updated: 1, seen: 349 },
+    });
+    expect(summary.updated).toBe(1);
+    expect(summary.seen).toBe(349);
+
+    const reread = sweepSummary({ metrics: { pages: 1, rows_seen: 70, stored: 0, updated: 0, seen: 70 } });
+    expect(reread.updated).toBe(0);
+    expect(reread.notes).toBe("");
+    for (const locale of [en, hi]) {
+      expect(locale.discover.sweep.counts).toContain("{{seen}}");
+    }
+  });
+});
+
+describe("detail coverage", () => {
+  it("reads how much of the corpus has the portal's own detail", () => {
+    const coverage = detailCoverage({
+      read: 2341,
+      pending: 70,
+      last_run: {
+        state: "partial",
+        metrics: { stored: 2219, failed: 70 },
+        notes: "70 detail read(s) did not answer.",
+        finished_at: "2026-12-15T14:31:28Z",
+      },
+    });
+    expect(coverage).toMatchObject({ read: 2341, pending: 70, state: "partial", stored: 2219, failed: 70 });
+    expect(coverage.finishedAt).toBe("2026-12-15T14:31:28Z");
+  });
+
+  it("says nothing at all when the status carries no detail block", () => {
+    expect(detailCoverage(undefined)).toBeNull();
+  });
+
+  it("treats a missing count as zero, never as an error", () => {
+    expect(detailCoverage({})).toMatchObject({ read: 0, pending: 0, state: null });
   });
 });
 

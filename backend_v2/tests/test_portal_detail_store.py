@@ -342,3 +342,38 @@ def test_the_snapshot_stays_one_row_per_change_not_one_per_read():
     _fetch(FakeDetailPortal(), tender_id)
 
     assert _count(TenderSnapshot) == snapshots
+
+
+def test_asking_for_one_tender_reads_that_one_and_nothing_else():
+    """The person-initiated path is aimed, not widened.
+
+    A sweep's pass takes the oldest open work by priority; this one takes the
+    named tender and stops, even though other tenders are equally pending.
+    """
+
+    first = _seed()
+    portal = FakeListingPortal(
+        [feed_row("2026_NHAI_900001_1", work_item_id="second-handle", title="Road work")]
+    )
+    with portal.session() as session:
+        FeedSweeper(get_settings()).sweep(portal=session)
+
+    fetcher = DetailFetcher(get_settings())
+    assert len(fetcher.pending(limit=10)) == 2
+
+    assert fetcher.asked([str(first)]) == [first]
+
+
+def test_asking_again_for_a_tender_that_has_its_detail_costs_nothing():
+    tender_id = _seed()
+    _fetch(FakeDetailPortal(), tender_id)
+
+    # Already read is not an error and not a second request: the panel asked,
+    # the answer is "you have it".
+    assert DetailFetcher(get_settings()).asked([str(tender_id)]) == []
+
+
+def test_asking_for_a_tender_the_corpus_does_not_hold_yields_nothing():
+    assert DetailFetcher(get_settings()).asked([str(uuid.uuid4())]) == []
+    # A malformed id is ignored rather than raised: the panel is not a parser.
+    assert DetailFetcher(get_settings()).asked(["not-a-uuid"]) == []

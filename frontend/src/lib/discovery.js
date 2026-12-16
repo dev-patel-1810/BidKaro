@@ -214,10 +214,33 @@ export function sweepSummary(summary) {
     pages: count(metrics.pages),
     rows: count(metrics.rows_seen),
     stored: count(metrics.stored),
+    // A re-sighting of a row the corpus already holds is not a change. The two
+    // counts are kept apart so "updated 70" can never mean "read the same page
+    // twice" — the only honest reading of that line is a field that moved.
     updated: count(metrics.updated),
+    seen: count(metrics.seen),
     rejected: count(metrics.rejected),
+    total: count(metrics.total_available),
     notes: typeof summary?.notes === "string" ? summary.notes : "",
     state: summary?.state || null,
+  };
+}
+
+// Depth coverage: how much of the corpus has the portal's own detail, and what
+// the last detail pass did. A sweep can only be judged together with this,
+// because listing rows without details are half a record.
+export function detailCoverage(details) {
+  if (!details) return null;
+  const count = (value) => (Number.isFinite(Number(value)) ? Number(value) : null);
+  const last = details.last_run || null;
+  return {
+    read: count(details.read) ?? 0,
+    pending: count(details.pending) ?? 0,
+    state: last?.state || null,
+    stored: count(last?.metrics?.stored),
+    failed: count(last?.metrics?.failed),
+    notes: typeof last?.notes === "string" ? last.notes : "",
+    finishedAt: last?.finished_at || null,
   };
 }
 

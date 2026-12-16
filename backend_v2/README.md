@@ -64,6 +64,14 @@ The default `.env.example` points at a dedicated local cluster on port 55432.
 `start-mongo.ps1`); if you prefer your existing Postgres, set `DATABASE_URL`
 to it and create `bidkaro_v2` and `bidkaro_v2_test` yourself.
 
+**The `.env` is the only source of truth.** `migrations/env.py` and the API both
+read `get_settings()`, so never pass `DATABASE_URL` on the alembic or uvicorn
+command line: an override migrates or serves a different cluster than the one
+the app and the browser are talking to, and the mismatch reads as a stale schema
+(or an empty corpus) much later. Read `DATABASE_URL` out of `.env` before you
+conclude a database is empty — a machine with a default Postgres install often
+runs the live corpus on `5432` while the example `.env` names `55432`.
+
 ```powershell
 .\scripts\init-db.ps1
 .\.venv\Scripts\python.exe -m alembic upgrade head
@@ -75,7 +83,8 @@ Run the API:
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
 ```
 
-Health: `GET http://localhost:8000/api/health`
+Health: `GET http://localhost:8000/api/health` — `schema.up_to_date` is false
+when the database is stamped behind the migrations this checkout carries.
 
 Tests:
 
@@ -84,7 +93,8 @@ Tests:
 ```
 
 Tests use a real Postgres database (`TEST_DATABASE_URL`, default
-`bidkaro_v2_test`); SQL is never mocked.
+`bidkaro_v2_test` on `55432`); SQL is never mocked, and the suite truncates its
+own tables, so it must never be pointed at the live database.
 
 ### Real portal walk
 

@@ -155,11 +155,19 @@ from a shipped build.
 | GET | `/api/jobs/{id}/runs` | reporting rows for a job | canonical run resource is the job |
 
 The sweep's `GET /api/discovery/status` object is
-`{last_sweep, last_summary, due, caps}`. `last_summary` is what the worker
+`{last_sweep, last_summary, details, due, caps}`. `last_summary` is what the worker
 reported (`state`, `metrics` with `pages`, `rows_seen`, `stored`, `updated`,
-`rejected`, `duplicates`, `reread_pages`, the captcha counts and `notes`), so a
+`seen`, `rejected`, `duplicates`, `reread_pages`, the captcha counts and `notes`), so a
 page can say "read 41 list pages, stored 96 new" instead of showing only a
-state.
+state. Three outcomes are kept apart: `stored` is a new row, `updated` is a row
+whose content a field actually moved, and `seen` is a row the corpus already
+held saying exactly this — a nightly re-read of an unchanged page is `seen`, so
+"updated 70" can never mean "read the same page twice".
+`details` is `{read, pending, last_run}`, where `last_run` is the newest
+`fetch_tender_details` job as `{job_id, state, metrics, notes, started_at,
+finished_at}` (or `null`). Read and pending share the pass's own predicate — a
+live tender, not merged or deleted, with a portal work item handle and no stored
+detail — so the number shown and the work the next job does always agree.
 `caps` is `{page_size, max_pages, interval_hours}`: a pass is counted in listing
 pages, each page being the portal's own maximum of 70 rows. A pass that runs out
 of allowance (`stopped: "limited"`), has its captcha answers refused
@@ -171,6 +179,9 @@ picture once the development reader's answers run out; the answer arrives throug
 refused on. A scheduled pass has nobody to ask, so it reports the wall.
 Only a fully `done` sweep resets the nightly clock; a `partial` (a challenge, a
 refused answer, a cancellation) does not, so the next scheduler tick tries again.
+Any pass that **stored or changed** a row queues the classification and detail
+passes, whichever stop it reached: a person who cancels after 300 tenders still
+wants those 300 read in full. A pass that only re-saw rows queues nothing.
 
 ## Tenders
 
@@ -180,6 +191,8 @@ refused answer, a cancellation) does not, so the next scheduler tick tries again
 | GET | `/api/tenders/updates` | changed cards since a cursor | `since` (ISO time, required to get rows), `limit` (1-500, default 100); returns `{items, removed, cursor, server_time, more, ai}`: `items` carry only `id`, `relevance`, `similarity`, `saved` and `bidding`, `removed` names ids that left the view (dismissed, AI-hidden, closed unless saved/bidding, terminated, or deleted); `cursor` is the newest change actually returned, so a boundary re-sends a row rather than skipping one; `more` says another page is pending; `server_time` is the cursor a fresh list read should start from; only changed ids are evaluated, so a poll is a lookup rather than a list pass; the list's own `server_time` is the same clock |
 | POST | `/api/tenders` | create a tender from its first PDF (manual fallback) | multipart `file` + `work_title`; 201 when created, 200 and the existing row when the same bytes and title already exist |
 | GET | `/api/tenders/{id}` | one tender + counters + fetch state | |
+| GET | `/api/tenders/{id}/detail` | the portal's own detail, as stored | `{stored, fetched_at, work_item_id, qualification_stated, content, qualification, files, file_count}`; `stored: false` means "not asked yet", which is not the same as "the portal stated nothing"; `content` is the mapped blocks (`emd`, `fees`, `work`, `dates`, `files`, `covers`, `portal`, `authority`, `flags`, `corrigendums`) and `files` is the portal's own list with the `doc_code` a download would take — references, not documents this system holds |
+| POST | `/api/tenders/{id}/detail` | ask for this one tender's detail | 202 `{job, queued, reason}`; queues the same bounded `fetch_tender_details` pass a sweep queues, aimed with `payload.tender_ids`, so nothing outside the named tender is read; a tender with no portal handle answers `queued: false` with a reason instead of pretending; discovery off or no reader registered is a **503** |
 | POST | `/api/tenders/{id}/save` | creates `company_tenders.saved_at` and a `relevant` feedback row | |
 | DELETE | `/api/tenders/{id}/save` | removes the bookmark: clears `saved_at` and deletes this tender's feedback row | idempotent (200 when nothing was saved); does not dismiss, so the tender returns to the gate's view and can be saved again; a bid in preparation keeps the row in My tenders and the response says `bidding: true`; `not-relevant` is the action that removes it from both lists and records the negative weight |
 | POST | `/api/tenders/{id}/dismiss` | sets `dismissed_at` | per company only |
